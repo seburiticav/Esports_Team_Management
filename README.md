@@ -17,6 +17,8 @@ actualizar cuentas, rangos, maestrías y estadísticas de partidas.
 
 ## Funcionalidades
 
+- Interfaz de tema oscuro con acentos dorados y azules, inspirada en la estética
+  competitiva de League of Legends.
 - Consultar, agregar, editar y eliminar jugadores.
 - Registrar cuentas de Riot y asociarlas a jugadores.
 - Actualizar una o todas las cuentas desde Riot, incluyendo Riot ID, rango y
@@ -26,8 +28,20 @@ actualizar cuentas, rangos, maestrías y estadísticas de partidas.
 - Cambiar el rol de un jugador, actualizar el contrato activo y deshacer cambios
   usando la auditoría.
 - Descargar maestrías, partidas recientes y estadísticas. La vista de maestrías
-  muestra hasta las cinco maestrías con más puntos por cuenta.
+  muestra hasta las cinco maestrías con más puntos por cuenta y permite filtrar
+  cuentas por campeón mediante una matriz dispersa.
 - Consultar informes de rendimiento y las últimas cinco partidas.
+- Comparar dos jugadores con sus últimas partidas CLASSIC guardadas y consultar
+  su KDA en un rango configurable mediante un árbol de segmentos.
+- Buscar jugadores por cédula y autocompletar nombres con una tabla hash y un
+  trie.
+- Filtrar partidas propias por parche y consultar el WR profesional de campeones
+  por liga y parche. El informe agrega victorias y apariciones de partidas
+  profesionales importadas y no depende de las partidas guardadas de las cuentas.
+- Registrar scrims manualmente, con rival, alineación opcional, marcador y draft
+  ordenado; el conjunto hash evita repetir un campeón entre picks y bans.
+- Revisar una scrim ficticia de demostración en la pestaña **Scrims**; sus datos
+  están marcados como ejemplo y se pueden quitar de los CSV de scrims.
 - Descargar imágenes de campeones y verlas desde las tablas.
 
 La clave de Riot se puede introducir desde el menú **Riot API**. Se mantiene
@@ -52,9 +66,29 @@ usa en operaciones de la interfaz:
    orden de entrada cuando hay empates.
 5. **Cola circular (`CircularQueue`)**: conserva las cinco partidas más
    recientes que se muestran para la cuenta seleccionada.
+6. **Tabla hash (`HashTable`)**: indexa jugadores por cédula para búsqueda
+   directa.
+7. **Conjunto hash (`HashSet`)**: valida que los campeones no se repitan en el
+   draft de una scrim.
+8. **Trie (`Trie`)**: ofrece sugerencias de autocompletado para nombres y
+   cédulas de jugadores.
+9. **Matriz dispersa (`SparseMatrix`)**: indexa puntos de maestría por cuenta y
+   campeón, y permite filtrar cuentas sin crear una matriz densa.
+10. **Árbol de segmentos (`SegmentTree`)**: suma K/D/A y victorias sobre rangos
+    de partidas para comparar KDA de jugadores.
 
 Las estructuras procesan y presentan datos; los CSV siguen siendo el medio de
-persistencia. Sus pruebas están en `tests/data_structures_tests.cpp`.
+persistencia. Las scrims y las acciones ordenadas de sus drafts se guardan en
+`CSVs/state_scrims.csv` y `CSVs/state_scrim_draft.csv`. Sus pruebas están en
+`tests/data_structures_tests.cpp`.
+
+El informe de campeones muestra el WR de partidas profesionales, calculado como
+victorias del campeón divididas por sus apariciones en partidas de Oracle's
+Elixir. Se puede importar el CSV original de partidas profesionales
+([descargas oficiales](https://oracleselixir.com/tools/downloads)) o un CSV
+agregado con el encabezado `region,patch,champion_name,winrate,games`. En el
+CSV agregado, `region` representa la liga (o `GLOBAL` para todas las ligas);
+las estadísticas se guardan en `CSVs/state_champion_patch_stats.csv`.
 
 ## Complejidad algorítmica
 
@@ -73,6 +107,8 @@ circular. Se considera que copiar un elemento y comparar prioridades cuestan
 | `CircularQueue` | `enqueue`, `at` y consultas de tamaño | `O(1)` | `O(k)` |
 | `PriorityQueue` (heap binario) | `push` | `O(log n)`| `O(n)` |
 | `PriorityQueue` (heap binario) | `pop` | `O(log n)` | — |
+| `HashTable` y `HashSet` | Búsqueda, inserción y eliminación | `O(1)` promedio; `O(n)` peor caso | `O(n)` |
+| `Trie` | Insertar o buscar prefijo de longitud `m` | `O(m)` | `O(n · m)` en función de las claves almacenadas |
 
 En los informes, insertar los `n` registros en una cola de prioridad y
 extraerlos para mostrarlos cuesta `O(n log n)` en total. La cola circular

@@ -46,6 +46,9 @@ public:
                     QString* errorMessage = nullptr);
     bool loadCsvTable(const QString& filePath, const QStringList& headers,
                       CsvTableData* table, QString* errorMessage = nullptr) const;
+    bool loadOracleElixirChampionStats(const QString& filePath,
+                                       CsvTableData* stats,
+                                       QString* errorMessage = nullptr) const;
     bool saveCsvTable(const QString& filePath, const CsvTableData& table,
                       QString* errorMessage = nullptr) const;
     const QVector<Player>& getPlayers() const;

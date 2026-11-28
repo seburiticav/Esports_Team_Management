@@ -1,7 +1,13 @@
 #ifndef ESPORTS_DATA_STRUCTURES_H
 #define ESPORTS_DATA_STRUCTURES_H
 
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 template <typename T>
 class DynamicArray {
@@ -346,6 +352,379 @@ private:
 
     DynamicArray<T> heap_;
     Compare compare_;
+};
+
+template <typename Key, typename Value, typename Hash = std::hash<Key>,
+          typename KeyEqual = std::equal_to<Key>>
+class HashTable {
+    enum class SlotState { Empty, Occupied, Deleted };
+
+    struct Slot {
+        std::optional<Key> key;
+        std::optional<Value> value;
+        SlotState state = SlotState::Empty;
+    };
+
+public:
+    explicit HashTable(int initialCapacity = 17, Hash hash = Hash(),
+                       KeyEqual keyEqual = KeyEqual())
+        : slots_(nextPrime(initialCapacity)), hash_(hash), keyEqual_(keyEqual)
+    {
+        initializeSlots(slots_, nextPrime(initialCapacity));
+    }
+
+    bool insert(const Key& key, const Value& value)
+    {
+        const int existing = findIndex(key);
+        if (existing >= 0) {
+            slots_[existing].value = value;
+            return false;
+        }
+
+        if ((size_ + deleted_ + 1) * 2 >= slots_.size()) {
+            rehash(nextPrime(slots_.size() * 2));
+        }
+
+        const int capacity = slots_.size();
+        const std::size_t start = hash_(key) % static_cast<std::size_t>(capacity);
+        int firstDeleted = -1;
+        for (int probe = 0; probe < capacity; ++probe) {
+            const int index = probeIndex(start, probe, capacity);
+            Slot& slot = slots_[index];
+            if (slot.state == SlotState::Deleted) {
+                if (firstDeleted < 0) firstDeleted = index;
+                continue;
+            }
+            if (slot.state == SlotState::Empty) {
+                const int targetIndex = firstDeleted >= 0 ? firstDeleted : index;
+                Slot& target = slots_[targetIndex];
+                target.key = key;
+                target.value = value;
+                target.state = SlotState::Occupied;
+                ++size_;
+                if (firstDeleted >= 0) --deleted_;
+                return true;
+            }
+        }
+
+        if (firstDeleted >= 0) {
+            Slot& target = slots_[firstDeleted];
+            target.key = key;
+            target.value = value;
+            target.state = SlotState::Occupied;
+            ++size_;
+            --deleted_;
+            return true;
+        }
+
+        rehash(nextPrime(capacity * 2));
+        return insert(key, value);
+    }
+
+    Value* find(const Key& key)
+    {
+        const int index = findIndex(key);
+        return index < 0 ? nullptr : &*slots_[index].value;
+    }
+
+    const Value* find(const Key& key) const
+    {
+        const int index = findIndex(key);
+        return index < 0 ? nullptr : &*slots_[index].value;
+    }
+
+    bool contains(const Key& key) const { return findIndex(key) >= 0; }
+
+    bool erase(const Key& key)
+    {
+        const int index = findIndex(key);
+        if (index < 0) return false;
+        Slot& slot = slots_[index];
+        slot.key.reset();
+        slot.value.reset();
+        slot.state = SlotState::Deleted;
+        --size_;
+        ++deleted_;
+        return true;
+    }
+
+    void clear()
+    {
+        const int capacity = slots_.size();
+        slots_.clear();
+        initializeSlots(slots_, capacity);
+        size_ = 0;
+        deleted_ = 0;
+    }
+
+    bool empty() const { return size_ == 0; }
+    int size() const { return size_; }
+
+private:
+    static int nextPrime(int value)
+    {
+        if (value < 3) value = 3;
+        if (value % 2 == 0) ++value;
+        while (true) {
+            bool prime = true;
+            for (int divisor = 3; divisor * divisor <= value; divisor += 2) {
+                if (value % divisor == 0) {
+                    prime = false;
+                    break;
+                }
+            }
+            if (prime) return value;
+            value += 2;
+        }
+    }
+
+    static int probeIndex(std::size_t start, int probe, int capacity)
+    {
+        const std::size_t offset =
+            static_cast<std::size_t>(probe) * static_cast<std::size_t>(probe);
+        return static_cast<int>((start + offset) % static_cast<std::size_t>(capacity));
+    }
+
+    static void initializeSlots(DynamicArray<Slot>& bucketArray, int capacity)
+    {
+        for (int index = 0; index < capacity; ++index) {
+            bucketArray.pushBack(Slot{});
+        }
+    }
+
+    int findIndex(const Key& key) const
+    {
+        const int capacity = slots_.size();
+        if (capacity == 0) return -1;
+        const std::size_t start = hash_(key) % static_cast<std::size_t>(capacity);
+        for (int probe = 0; probe < capacity; ++probe) {
+            const int index = probeIndex(start, probe, capacity);
+            const Slot& slot = slots_[index];
+            if (slot.state == SlotState::Empty) return -1;
+            if (slot.state == SlotState::Occupied
+                && keyEqual_(*slot.key, key)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    void rehash(int newCapacity)
+    {
+        DynamicArray<Slot> replacement(newCapacity);
+        for (int index = 0; index < newCapacity; ++index) {
+            replacement.pushBack(Slot{});
+        }
+        const int capacity = replacement.size();
+        for (int index = 0; index < slots_.size(); ++index) {
+            const Slot& old = slots_[index];
+            if (old.state != SlotState::Occupied) continue;
+
+            const std::size_t start =
+                hash_(*old.key) % static_cast<std::size_t>(capacity);
+            bool placed = false;
+            for (int probe = 0; probe < capacity; ++probe) {
+                Slot& target = replacement[probeIndex(start, probe, capacity)];
+                if (target.state != SlotState::Empty) continue;
+                target = old;
+                placed = true;
+                break;
+            }
+            if (!placed) throw std::length_error("hash table capacity exhausted");
+        }
+        slots_ = replacement;
+        deleted_ = 0;
+    }
+
+    DynamicArray<Slot> slots_;
+    int size_ = 0;
+    int deleted_ = 0;
+    Hash hash_;
+    KeyEqual keyEqual_;
+};
+
+template <typename Value, typename Hash = std::hash<Value>,
+          typename ValueEqual = std::equal_to<Value>>
+class HashSet {
+public:
+    bool insert(const Value& value) { return values_.insert(value, true); }
+    bool contains(const Value& value) const { return values_.contains(value); }
+    bool erase(const Value& value) { return values_.erase(value); }
+    void clear() { values_.clear(); }
+    bool empty() const { return values_.empty(); }
+    int size() const { return values_.size(); }
+
+private:
+    HashTable<Value, bool, Hash, ValueEqual> values_;
+};
+
+template <typename T>
+class SparseMatrix {
+public:
+    void set(int row, int column, const T& value)
+    {
+        if (row < 0 || column < 0) {
+            throw std::invalid_argument("sparse matrix indices must be non-negative");
+        }
+        const auto key = std::make_pair(row, column);
+        if (value == T{}) {
+            entries_.erase(key);
+        } else {
+            entries_[key] = value;
+        }
+    }
+
+    const T* get(int row, int column) const
+    {
+        const auto entry = entries_.find(std::make_pair(row, column));
+        return entry == entries_.end() ? nullptr : &entry->second;
+    }
+
+    std::vector<int> rowsInColumn(int column) const
+    {
+        std::vector<int> rows;
+        for (const auto& entry : entries_) {
+            if (entry.first.second == column) rows.push_back(entry.first.first);
+        }
+        return rows;
+    }
+
+    int nonZeroCount() const { return static_cast<int>(entries_.size()); }
+    void clear() { entries_.clear(); }
+
+private:
+    std::map<std::pair<int, int>, T> entries_;
+};
+
+template <typename T, typename Combine>
+class SegmentTree {
+public:
+    SegmentTree(const std::vector<T>& values, const T& identity,
+                Combine combine = Combine())
+        : size_(static_cast<int>(values.size())), identity_(identity),
+          combine_(combine)
+    {
+        while (capacity_ < size_) capacity_ *= 2;
+        tree_.assign(static_cast<std::size_t>(capacity_ * 2), identity_);
+        for (int index = 0; index < size_; ++index) {
+            tree_[static_cast<std::size_t>(capacity_ + index)] =
+                values[static_cast<std::size_t>(index)];
+        }
+        for (int index = capacity_ - 1; index > 0; --index) {
+            tree_[static_cast<std::size_t>(index)] =
+                combine_(tree_[static_cast<std::size_t>(index * 2)],
+                         tree_[static_cast<std::size_t>(index * 2 + 1)]);
+        }
+    }
+
+    T query(int begin, int end) const
+    {
+        if (begin < 0 || end < begin || end > size_) {
+            throw std::out_of_range("segment tree query range out of bounds");
+        }
+
+        int left = begin + capacity_;
+        int right = end + capacity_;
+        T leftResult = identity_;
+        T rightResult = identity_;
+        while (left < right) {
+            if (left % 2 != 0) {
+                leftResult = combine_(
+                    leftResult, tree_[static_cast<std::size_t>(left++)]);
+            }
+            if (right % 2 != 0) {
+                rightResult = combine_(
+                    tree_[static_cast<std::size_t>(--right)], rightResult);
+            }
+            left /= 2;
+            right /= 2;
+        }
+        return combine_(leftResult, rightResult);
+    }
+
+    int size() const { return size_; }
+
+private:
+    int size_ = 0;
+    int capacity_ = 1;
+    T identity_;
+    Combine combine_;
+    std::vector<T> tree_;
+};
+
+class Trie {
+    struct Node {
+        std::map<unsigned char, std::unique_ptr<Node>> children;
+        bool terminal = false;
+        std::string displayValue;
+    };
+
+public:
+    void insert(const std::string& key, const std::string& displayValue)
+    {
+        if (key.empty()) return;
+        Node* node = &root_;
+        for (unsigned char character : key) {
+            auto& child = node->children[character];
+            if (!child) child = std::make_unique<Node>();
+            node = child.get();
+        }
+        if (!node->terminal) ++size_;
+        node->terminal = true;
+        node->displayValue = displayValue;
+    }
+
+    bool containsPrefix(const std::string& prefix) const
+    {
+        return findNode(prefix) != nullptr;
+    }
+
+    std::vector<std::string> complete(const std::string& prefix,
+                                      int limit = 10) const
+    {
+        std::vector<std::string> results;
+        if (limit <= 0) return results;
+        const Node* node = findNode(prefix);
+        if (!node) return results;
+        collect(*node, limit, results);
+        return results;
+    }
+
+    void clear()
+    {
+        root_ = Node{};
+        size_ = 0;
+    }
+
+    int size() const { return size_; }
+
+private:
+    const Node* findNode(const std::string& prefix) const
+    {
+        const Node* node = &root_;
+        for (unsigned char character : prefix) {
+            const auto child = node->children.find(character);
+            if (child == node->children.end()) return nullptr;
+            node = child->second.get();
+        }
+        return node;
+    }
+
+    static void collect(const Node& node, int limit,
+                        std::vector<std::string>& results)
+    {
+        if (node.terminal) {
+            results.push_back(node.displayValue);
+            if (static_cast<int>(results.size()) >= limit) return;
+        }
+        for (const auto& child : node.children) {
+            collect(*child.second, limit, results);
+            if (static_cast<int>(results.size()) >= limit) return;
+        }
+    }
+
+    Node root_;
+    int size_ = 0;
 };
 
 #endif

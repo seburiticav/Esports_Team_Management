@@ -2,4 +2,7 @@
     <qresource prefix="/icons">
         <file alias="app_icon.png">assets/app_icon.png</file>
     </qresource>
+    <qresource prefix="/styles">
+        <file alias="client_theme.qss">assets/client_theme.qss</file>
+    </qresource>
 </RCC>

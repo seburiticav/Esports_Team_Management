@@ -1,0 +1,21 @@
+scrim_id,action_order,side,action_type,champion_id,champion_name
+1,1,OUR,BAN,266,Aatrox
+1,2,OPP,BAN,103,Ahri
+1,3,OUR,BAN,222,Jinx
+1,4,OPP,BAN,64,Lee Sin
+1,5,OUR,BAN,157,Yasuo
+1,6,OPP,BAN,134,Syndra
+1,7,OUR,PICK,254,Vi
+1,8,OPP,PICK,51,Caitlyn
+1,9,OPP,PICK,111,Nautilus
+1,10,OUR,PICK,61,Orianna
+1,11,OUR,PICK,86,Garen
+1,12,OPP,PICK,412,Thresh
+1,13,OPP,BAN,43,Karma
+1,14,OUR,BAN,238,Zed
+1,15,OPP,BAN,7,LeBlanc
+1,16,OUR,BAN,23,Tryndamere
+1,17,OPP,PICK,69,Cassiopeia
+1,18,OUR,PICK,58,Renekton
+1,19,OUR,PICK,201,Braum
+1,20,OPP,PICK,81,Ezreal

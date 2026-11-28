@@ -6,24 +6,119 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>800</width>
-    <height>600</height>
+    <width>1440</width>
+    <height>900</height>
    </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>1100</width>
+    <height>700</height>
+   </size>
   </property>
   <property name="windowTitle">
    <string>Esports Manager</string>
   </property>
   <widget class="QWidget" name="centralwidget">
    <layout class="QVBoxLayout" name="verticalLayout">
+    <property name="spacing">
+     <number>16</number>
+    </property>
+    <property name="leftMargin">
+     <number>24</number>
+    </property>
+    <property name="topMargin">
+     <number>20</number>
+    </property>
+    <property name="rightMargin">
+     <number>24</number>
+    </property>
+    <property name="bottomMargin">
+     <number>16</number>
+    </property>
     <item>
-     <widget class="QPushButton" name="downloadDataButton">
-      <property name="text">
-       <string>Descargar datos</string>
+     <widget class="QFrame" name="brandPanel">
+      <property name="frameShape">
+       <enum>QFrame::Shape::StyledPanel</enum>
       </property>
+      <property name="frameShadow">
+       <enum>QFrame::Shadow::Plain</enum>
+      </property>
+      <layout class="QHBoxLayout" name="brandLayout">
+       <property name="leftMargin">
+        <number>22</number>
+       </property>
+       <property name="topMargin">
+        <number>16</number>
+       </property>
+       <property name="rightMargin">
+        <number>22</number>
+       </property>
+       <property name="bottomMargin">
+        <number>16</number>
+       </property>
+       <item>
+        <layout class="QVBoxLayout" name="brandTextLayout">
+         <property name="spacing">
+          <number>3</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="brandEyebrow">
+           <property name="text">
+            <string>COMPETITIVE OPERATIONS</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="brandTitle">
+           <property name="text">
+            <string>NEXUS  /  TEAM MANAGER</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="brandSubtitle">
+           <property name="text">
+            <string>GESTIÓN DE EQUIPOS DE LEAGUE OF LEGENDS</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <spacer name="brandSpacer">
+         <property name="orientation">
+          <enum>Qt::Orientation::Horizontal</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>40</width>
+           <height>20</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+       <item>
+        <widget class="QPushButton" name="downloadDataButton">
+         <property name="minimumSize">
+          <size>
+           <width>190</width>
+           <height>44</height>
+          </size>
+         </property>
+         <property name="text">
+          <string>ACTUALIZAR DATOS</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
      </widget>
     </item>
     <item>
      <widget class="QTabWidget" name="dataTabs">
+      <property name="documentMode">
+       <bool>true</bool>
+      </property>
       <property name="currentIndex">
        <number>0</number>
       </property>
@@ -111,36 +206,124 @@
         <string>Cuentas de LoL</string>
        </attribute>
        <layout class="QVBoxLayout" name="lolUsersLayout">
+        <property name="spacing">
+         <number>14</number>
+        </property>
         <item>
-         <widget class="QLabel" name="lolUsersStatusLabel">
-          <property name="text">
-           <string/>
+         <widget class="QFrame" name="lolAccountsCard">
+          <property name="frameShape">
+           <enum>QFrame::Shape::StyledPanel</enum>
           </property>
-          <property name="wordWrap">
-           <bool>true</bool>
+          <property name="frameShadow">
+           <enum>QFrame::Shadow::Plain</enum>
           </property>
+          <layout class="QVBoxLayout" name="lolAccountsCardLayout">
+           <property name="leftMargin">
+            <number>18</number>
+           </property>
+           <property name="topMargin">
+            <number>14</number>
+           </property>
+           <property name="rightMargin">
+            <number>18</number>
+           </property>
+           <property name="bottomMargin">
+            <number>14</number>
+           </property>
+           <property name="spacing">
+            <number>5</number>
+           </property>
+           <item>
+            <widget class="QLabel" name="lolAccountsEyebrow">
+             <property name="text">
+              <string>RIOT IDENTITY</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="lolAccountsDescription">
+             <property name="text">
+              <string>Administra las cuentas Riot vinculadas a tus jugadores y consulta sus rangos y estadísticas.</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="lolUsersStatusLabel">
+             <property name="text">
+              <string/>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+             <property name="margin">
+              <number>4</number>
+             </property>
+            </widget>
+           </item>
+          </layout>
          </widget>
         </item>
         <item>
-         <widget class="QPushButton" name="addLolAccountButton">
-          <property name="text">
-           <string>Agregar cuenta de jugador</string>
+         <layout class="QHBoxLayout" name="lolAccountsActionsLayout">
+          <property name="spacing">
+           <number>10</number>
           </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QPushButton" name="updateLolAccountButton">
-          <property name="text">
-           <string>Actualizar cuenta seleccionada desde Riot</string>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QPushButton" name="updateAllLolAccountsButton">
-          <property name="text">
-           <string>Actualizar todas las cuentas</string>
-          </property>
-         </widget>
+          <item>
+           <widget class="QPushButton" name="addLolAccountButton">
+            <property name="minimumSize">
+             <size>
+              <width>180</width>
+              <height>42</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>Vincular jugador</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="updateLolAccountButton">
+            <property name="minimumSize">
+             <size>
+              <width>220</width>
+              <height>42</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>Actualizar seleccionada</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="updateAllLolAccountsButton">
+            <property name="minimumSize">
+             <size>
+              <width>190</width>
+              <height>42</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>Actualizar todas</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="lolAccountsActionsSpacer">
+            <property name="orientation">
+             <enum>Qt::Orientation::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>40</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
         </item>
         <item>
          <widget class="QTableWidget" name="tableLolUsers">

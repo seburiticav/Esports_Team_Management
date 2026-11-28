@@ -90,4 +90,21 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     add_test(NAME data_structures_tests COMMAND data_structures_tests)
+
+    add_executable(oracle_elixir_import_tests
+        tests/oracle_elixir_import_tests.cpp
+        src/esports_core.cpp
+        src/esports_core.h
+    )
+    target_include_directories(oracle_elixir_import_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(oracle_elixir_import_tests PRIVATE
+        Qt${QT_VERSION_MAJOR}::Core
+    )
+    add_test(NAME oracle_elixir_import_tests COMMAND oracle_elixir_import_tests)
+    set_tests_properties(oracle_elixir_import_tests PROPERTIES
+        ENVIRONMENT
+            "PATH=$<TARGET_FILE_DIR:Qt${QT_VERSION_MAJOR}::Core>\\;$ENV{PATH}"
+    )
 endif()

@@ -5,6 +5,8 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDateEdit>
+#include <QCompleter>
+#include <QDebug>
 #include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -12,12 +14,16 @@
 #include <QComboBox>
 #include <QFormLayout>
 #include <QFile>
+#include <QFileDialog>
 #include <QFrame>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QFontMetrics>
 #include <QHeaderView>
 #include <QAction>
 #include <QLineEdit>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QHash>
@@ -34,12 +40,17 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QSignalBlocker>
+#include <QSpinBox>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTableWidgetItem>
 #include <QTimer>
+#include <QStringListModel>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace {
@@ -85,6 +96,55 @@ bool createEmptyLolUsersCsv(const QString& filePath, QString* errorMessage)
     }
     return true;
 }
+
+const QStringList& scrimCsvHeaders()
+{
+    static const QStringList headers = {
+        "scrim_id", "played_at", "opponent", "patch", "result",
+        "our_score", "opponent_score", "notes", "top_player_id",
+        "jungle_player_id", "mid_player_id", "adc_player_id",
+        "support_player_id"
+    };
+    return headers;
+}
+
+const QStringList& scrimDraftCsvHeaders()
+{
+    static const QStringList headers = {
+        "scrim_id", "action_order", "side", "action_type",
+        "champion_id", "champion_name"
+    };
+    return headers;
+}
+
+const QStringList& globalChampionStatsCsvHeaders()
+{
+    static const QStringList headers = {
+        "region", "patch", "champion_name", "winrate", "games"
+    };
+    return headers;
+}
+
+struct KdaTotals {
+    qint64 kills = 0;
+    qint64 deaths = 0;
+    qint64 assists = 0;
+    qint64 wins = 0;
+    qint64 games = 0;
+};
+
+struct AddKdaTotals {
+    KdaTotals operator()(const KdaTotals& left, const KdaTotals& right) const
+    {
+        return {
+            left.kills + right.kills,
+            left.deaths + right.deaths,
+            left.assists + right.assists,
+            left.wins + right.wins,
+            left.games + right.games
+        };
+    }
+};
 
 QString riotReplyError(QNetworkReply* reply, const QByteArray& body)
 {
@@ -330,6 +390,19 @@ MainWindow::MainWindow(QWidget *parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+    QFile themeFile(QStringLiteral(":/styles/client_theme.qss"));
+    if (themeFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        setStyleSheet(QString::fromUtf8(themeFile.readAll()));
+    } else {
+        qWarning() << "No se pudo cargar el tema visual:" << themeFile.errorString();
+    }
+    ui->dataTabs->setUsesScrollButtons(true);
+    playerSearchModel = new QStringListModel(this);
+    playerSearchCompleter = new QCompleter(playerSearchModel, this);
+    playerSearchCompleter->setCaseSensitivity(Qt::CaseInsensitive);
+    playerSearchCompleter->setCompletionMode(QCompleter::PopupCompletion);
+    playerSearchCompleter->setFilterMode(Qt::MatchStartsWith);
+    ui->searchPlayerEdit->setCompleter(playerSearchCompleter);
     riotApiKey = qgetenv("RIOT_API_KEY").trimmed();
     QMenu* riotMenu = menuBar()->addMenu("Riot API");
     QAction* configureApiKeyAction =
@@ -344,6 +417,17 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::downloadRiotStatistics);
     connect(ui->searchPlayerEdit, &QLineEdit::textChanged, this,
             [this](const QString& text) {
+                const QString query = text.trimmed();
+                if (!query.isEmpty()) {
+            const int* exactMatch =
+                playerIndicesById.find(query.toStdString());
+            if (exactMatch) {
+                for (int row = 0; row < ui->tablePlayers->rowCount(); ++row) {
+                    ui->tablePlayers->setRowHidden(row, row != *exactMatch);
+                }
+                return;
+            }
+                }
                 for (int row = 0; row < ui->tablePlayers->rowCount(); ++row){
             bool matches = false;
                     for (int column = 0; column < ui->tablePlayers->columnCount(); ++column){
@@ -356,6 +440,22 @@ MainWindow::MainWindow(QWidget *parent)
                     ui->tablePlayers->setRowHidden(row, !matches);
                 }
     });
+    connect(ui->searchPlayerEdit, &QLineEdit::textEdited, this,
+            [this](const QString& text) {
+                const std::string prefix =
+                    text.trimmed().toCaseFolded().toUtf8().toStdString();
+                QStringList suggestions;
+                for (const std::string& value : playerNameTrie.complete(prefix, 12)) {
+                    suggestions.append(QString::fromUtf8(value.c_str()));
+                }
+                playerSearchModel->setStringList(suggestions);
+                playerSearchCompleter->setCompletionPrefix(text);
+                if (suggestions.isEmpty() || text.trimmed().isEmpty()) {
+                    playerSearchCompleter->popup()->hide();
+                } else if (playerSearchCompleter->completionCount() > 0) {
+                    playerSearchCompleter->complete();
+                }
+            });
     ui->tablePlayers->setColumnCount(6);
     ui->tablePlayers->setHorizontalHeaderLabels(
         {"ID", "Nombre", "Apellido", "País", "Fecha de nacimiento", "Rol"});
@@ -363,9 +463,22 @@ MainWindow::MainWindow(QWidget *parent)
     ui->tablePlayers->verticalHeader()->setVisible(false);
     ui->tableLolUsers->setColumnCount(7);
     ui->tableLolUsers->setHorizontalHeaderLabels(
-        {"ID cuenta", "ID jugador", "Riot ID", "Tagline", "PUUID", "Rango", "Winrate"});
-    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        {"ID cuenta", "Jugador", "Riot ID", "Tagline", "PUUID", "Rango", "Winrate"});
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    ui->tableLolUsers->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
+    ui->tableLolUsers->setColumnWidth(3, 100);
+    ui->tableLolUsers->setColumnWidth(5, 170);
+    ui->tableLolUsers->setColumnWidth(6, 105);
+    ui->tableLolUsers->setColumnHidden(0, true);
+    ui->tableLolUsers->setColumnHidden(4, true);
     ui->tableLolUsers->verticalHeader()->setVisible(false);
+    ui->tableLolUsers->verticalHeader()->setDefaultSectionSize(46);
+    ui->tableLolUsers->setShowGrid(false);
+    ui->tableLolUsers->setSelectionMode(QAbstractItemView::SingleSelection);
     connect(ui->addLolAccountButton, &QPushButton::clicked,
             this, &MainWindow::addLolAccount);
     connect(ui->updateLolAccountButton, &QPushButton::clicked,
@@ -430,6 +543,172 @@ MainWindow::MainWindow(QWidget *parent)
         QMessageBox::warning(this, "Auditoría de roles inválida", undoStackError);
     }
     addSummaryReportTabs();
+    addScrimsTab();
+    configureSectionNavigation();
+}
+
+void MainWindow::configureSectionNavigation()
+{
+    auto* mainLayout = qobject_cast<QVBoxLayout*>(ui->centralwidget->layout());
+    if (!mainLayout) {
+        qWarning() << "No se pudo configurar la navegación: falta el layout principal.";
+        return;
+    }
+
+    mainLayout->removeWidget(ui->dataTabs);
+    auto* workspaceLayout = new QHBoxLayout;
+    workspaceLayout->setContentsMargins(0, 0, 0, 0);
+    workspaceLayout->setSpacing(14);
+
+    auto* navigationPanel = new QFrame(ui->centralwidget);
+    navigationPanel->setObjectName(QStringLiteral("navigationPanel"));
+    navigationPanel->setFixedWidth(228);
+    auto* navigationLayout = new QVBoxLayout(navigationPanel);
+    navigationLayout->setContentsMargins(12, 18, 12, 12);
+    navigationLayout->setSpacing(8);
+
+    auto* navigationEyebrow = new QLabel(QStringLiteral("COMMAND CENTER"),
+                                         navigationPanel);
+    navigationEyebrow->setObjectName(QStringLiteral("navigationEyebrow"));
+    navigationLayout->addWidget(navigationEyebrow);
+
+    auto* navigationTitle = new QLabel(QStringLiteral("OPERACIONES"),
+                                       navigationPanel);
+    navigationTitle->setObjectName(QStringLiteral("navigationTitle"));
+    navigationLayout->addWidget(navigationTitle);
+
+    auto* navigation = new QListWidget(navigationPanel);
+    navigation->setObjectName(QStringLiteral("sectionNavigation"));
+    navigation->setFrameShape(QFrame::NoFrame);
+    navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigation->setSelectionMode(QAbstractItemView::SingleSelection);
+    navigation->setSpacing(3);
+    navigationLayout->addWidget(navigation, 1);
+
+    auto* navigationFooter = new QLabel(
+        QStringLiteral("LEAGUE OF LEGENDS\nESPORTS MANAGEMENT"), navigationPanel);
+    navigationFooter->setObjectName(QStringLiteral("navigationFooter"));
+    navigationFooter->setWordWrap(true);
+    navigationLayout->addWidget(navigationFooter);
+
+    auto* contentPanel = new QFrame(ui->centralwidget);
+    contentPanel->setObjectName(QStringLiteral("contentPanel"));
+    auto* contentLayout = new QVBoxLayout(contentPanel);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
+
+    auto* sectionHeader = new QFrame(contentPanel);
+    sectionHeader->setObjectName(QStringLiteral("sectionHeader"));
+    auto* sectionHeaderLayout = new QVBoxLayout(sectionHeader);
+    sectionHeaderLayout->setContentsMargins(22, 17, 22, 15);
+    sectionHeaderLayout->setSpacing(4);
+
+    auto* sectionEyebrow = new QLabel(QStringLiteral("TEAM OVERVIEW"),
+                                      sectionHeader);
+    sectionEyebrow->setObjectName(QStringLiteral("sectionEyebrow"));
+    sectionHeaderLayout->addWidget(sectionEyebrow);
+
+    auto* sectionTitle = new QLabel(sectionHeader);
+    sectionTitle->setObjectName(QStringLiteral("sectionTitle"));
+    sectionHeaderLayout->addWidget(sectionTitle);
+
+    auto* sectionDescription = new QLabel(sectionHeader);
+    sectionDescription->setObjectName(QStringLiteral("sectionDescription"));
+    sectionHeaderLayout->addWidget(sectionDescription);
+
+    contentLayout->addWidget(sectionHeader);
+    contentLayout->addWidget(ui->dataTabs, 1);
+    workspaceLayout->addWidget(navigationPanel);
+    workspaceLayout->addWidget(contentPanel, 1);
+    mainLayout->addLayout(workspaceLayout, 1);
+
+    if (QTabBar* tabBar = ui->dataTabs->findChild<QTabBar*>()) {
+        tabBar->hide();
+    } else {
+        qWarning() << "No se pudo ocultar la barra de pestañas.";
+    }
+
+    const auto groupForTitle = [](const QString& title) {
+        if (title == QStringLiteral("Jugadores")
+            || title == QStringLiteral("Cuentas de LoL")
+            || title == QStringLiteral("Equipos")
+            || title == QStringLiteral("Contratos")) {
+            return QStringLiteral("GESTIÓN DEL EQUIPO");
+        }
+        if (title == QStringLiteral("Maestrías")
+            || title == QStringLiteral("Estadísticas")) {
+            return QStringLiteral("DATOS DE LEAGUE");
+        }
+        if (title == QStringLiteral("Cambios de rol")) {
+            return QStringLiteral("ACTIVIDAD");
+        }
+        return QStringLiteral("INFORMES");
+    };
+
+    QString previousGroup;
+    for (int index = 0; index < ui->dataTabs->count(); ++index) {
+        const QString title = ui->dataTabs->tabText(index);
+        const QString group = groupForTitle(title);
+        if (group != previousGroup) {
+            auto* heading = new QListWidgetItem(group, navigation);
+            heading->setFlags(Qt::NoItemFlags);
+            heading->setData(Qt::UserRole, -1);
+            QFont headingFont = navigation->font();
+            headingFont.setPointSize(8);
+            headingFont.setBold(true);
+            heading->setFont(headingFont);
+            heading->setForeground(QColor(QStringLiteral("#718293")));
+            heading->setSizeHint(QSize(0, 34));
+            previousGroup = group;
+        }
+
+        auto* item = new QListWidgetItem(title, navigation);
+        item->setData(Qt::UserRole, index);
+        item->setSizeHint(QSize(0, 40));
+    }
+
+    const QHash<QString, QString> descriptions = {
+        {QStringLiteral("Jugadores"), QStringLiteral("GESTIÓN DE ROSTER Y ROLES")},
+        {QStringLiteral("Cuentas de LoL"), QStringLiteral("CUENTAS Y RANGOS DE RIOT")},
+        {QStringLiteral("Equipos"), QStringLiteral("ORGANIZACIONES Y LIGAS")},
+        {QStringLiteral("Contratos"), QStringLiteral("PLANTILLA Y VIGENCIA")},
+        {QStringLiteral("Maestrías"), QStringLiteral("DOMINIO DE CAMPEONES")},
+        {QStringLiteral("Estadísticas"), QStringLiteral("RENDIMIENTO EN PARTIDAS")},
+        {QStringLiteral("Cambios de rol"), QStringLiteral("HISTORIAL DE CAMBIOS")},
+        {QStringLiteral("Jugadores registrados"), QStringLiteral("VISTA GENERAL DEL ROSTER")},
+        {QStringLiteral("Bajo rendimiento"), QStringLiteral("SEGUIMIENTO DE RENDIMIENTO")},
+        {QStringLiteral("Agentes libres"), QStringLiteral("JUGADORES SIN CONTRATO ACTIVO")},
+        {QStringLiteral("Últimas cinco partidas"),
+         QStringLiteral("PARTIDAS RECIENTES DE LA CUENTA")},
+        {QStringLiteral("Winrate por parche"),
+         QStringLiteral("VICTORIAS POR CAMPEÓN Y VERSIÓN DEL JUEGO")}
+    };
+
+    connect(navigation, &QListWidget::currentRowChanged, this,
+            [this, navigation](int row) {
+                if (row < 0) return;
+                const QListWidgetItem* item = navigation->item(row);
+                if (!item) return;
+                const int pageIndex = item->data(Qt::UserRole).toInt();
+                if (pageIndex >= 0) ui->dataTabs->setCurrentIndex(pageIndex);
+            });
+
+    const auto updateSection = [this, navigation, sectionTitle,
+                                sectionDescription, descriptions](int index) {
+        if (index < 0 || index >= ui->dataTabs->count()) return;
+        const QString title = ui->dataTabs->tabText(index);
+        sectionTitle->setText(title);
+        sectionDescription->setText(
+            descriptions.value(title, QStringLiteral("DATOS DEL EQUIPO")));
+        for (int row = 0; row < navigation->count(); ++row) {
+            if (navigation->item(row)->data(Qt::UserRole).toInt() == index) {
+                navigation->setCurrentRow(row);
+                break;
+            }
+        }
+    };
+    connect(ui->dataTabs, &QTabWidget::currentChanged, this, updateSection);
+    updateSection(ui->dataTabs->currentIndex());
 }
 
 void MainWindow::updateSelectedLolAccount()
@@ -695,26 +974,53 @@ void MainWindow::finishLolAccountUpdate(int index, const QString& error)
 void MainWindow::refreshLolUsersTable()
 {
     const auto& lolUsers = core.getLolUsers();
+    QHash<QString, QString> playerNames;
+    for (const Player& player : core.getPlayers()) {
+        const QString playerId = QString::fromStdString(player.idNumber);
+        const QString name =
+            QString("%1 %2").arg(QString::fromStdString(player.name),
+                                  QString::fromStdString(player.lastName)).trimmed();
+        playerNames.insert(playerId, name);
+    }
+
     ui->tableLolUsers->setRowCount(lolUsers.size());
     for (int row = 0; row < lolUsers.size(); ++row) {
         const LoLUser& user = lolUsers[row];
-        const QStringList values = {
-            QString::number(user.userId),
-            QString::fromStdString(user.playerIdNumber),
-            QString::fromStdString(user.riotId),
-            QString::fromStdString(user.tagline),
-            QString::fromStdString(user.puuid),
-            QString::number(user.winrate, 'f', 2) + "%"
-        };
-        for (int i = 0; i < values.size(); ++i) {
-            const int column = i < 5 ? i : i + 1;
-            ui->tableLolUsers->setItem(row, column, new QTableWidgetItem(values[i]));
-        }
+        const QString playerId = QString::fromStdString(user.playerIdNumber);
+        auto* accountIdItem = new QTableWidgetItem(QString::number(user.userId));
+        accountIdItem->setTextAlignment(Qt::AlignCenter);
+        ui->tableLolUsers->setItem(row, 0, accountIdItem);
+
+        auto* playerItem = new QTableWidgetItem(
+            playerNames.value(playerId, playerId));
+        playerItem->setToolTip(QString("Cédula: %1").arg(playerId));
+        ui->tableLolUsers->setItem(row, 1, playerItem);
+
+        auto* riotIdItem =
+            new QTableWidgetItem(QString::fromStdString(user.riotId));
+        riotIdItem->setToolTip(
+            QString("PUUID: %1").arg(QString::fromStdString(user.puuid)));
+        ui->tableLolUsers->setItem(row, 2, riotIdItem);
+
+        auto* taglineItem =
+            new QTableWidgetItem(QString::fromStdString(user.tagline));
+        taglineItem->setTextAlignment(Qt::AlignCenter);
+        ui->tableLolUsers->setItem(row, 3, taglineItem);
+
+        auto* puuidItem = new QTableWidgetItem(QString::fromStdString(user.puuid));
+        ui->tableLolUsers->setItem(row, 4, puuidItem);
+
         const QString rank = QString::fromStdString(user.soloqRank);
         auto* rankItem = new QTableWidgetItem(rank);
         const QIcon emblem = rankedEmblemIcon(rank);
         if (!emblem.isNull()) rankItem->setIcon(emblem);
+        rankItem->setTextAlignment(Qt::AlignVCenter | Qt::AlignLeft);
         ui->tableLolUsers->setItem(row, 5, rankItem);
+
+        auto* winrateItem = new QTableWidgetItem(
+            QString::number(user.winrate, 'f', 2) + "%");
+        winrateItem->setTextAlignment(Qt::AlignCenter);
+        ui->tableLolUsers->setItem(row, 6, winrateItem);
     }
 }
 
@@ -1197,16 +1503,33 @@ void MainWindow::refreshPlayersTable()
 {
     const auto& players = core.getPlayers();
     ui->tablePlayers->setRowCount(players.size());
+    playerIndicesById.clear();
+    playerNameTrie.clear();
+    playerSearchModel->setStringList({});
 
     for (int row = 0; row < players.size(); ++row) {
         const Player& player = players[row];
+        const QString playerId = QString::fromStdString(player.idNumber).trimmed();
+        const QString name = QString::fromStdString(player.name).trimmed();
+        const QString lastName = QString::fromStdString(player.lastName).trimmed();
+        const QString fullName = QString("%1 %2").arg(name, lastName).trimmed();
+        playerIndicesById.insert(playerId.toStdString(), row);
+        const std::string fullNameKey =
+            fullName.toCaseFolded().toUtf8().toStdString();
+        playerNameTrie.insert(fullNameKey, fullName.toStdString());
+        playerNameTrie.insert(name.toCaseFolded().toUtf8().toStdString(),
+                              fullName.toStdString());
+        playerNameTrie.insert(lastName.toCaseFolded().toUtf8().toStdString(),
+                              fullName.toStdString());
+        playerNameTrie.insert(playerId.toCaseFolded().toUtf8().toStdString(),
+                              playerId.toStdString());
 
         ui->tablePlayers->setItem(row, 0,
-                                  new QTableWidgetItem(QString::fromStdString(player.idNumber)));
+                                  new QTableWidgetItem(playerId));
         ui->tablePlayers->setItem(row, 1,
-                                  new QTableWidgetItem(QString::fromStdString(player.name)));
+                                  new QTableWidgetItem(name));
         ui->tablePlayers->setItem(row, 2,
-                                  new QTableWidgetItem(QString::fromStdString(player.lastName)));
+                                  new QTableWidgetItem(lastName));
         const QString country = QString::fromStdString(player.country);
         auto* countryItem = new QTableWidgetItem(country);
         const QIcon flag = countryFlagIcon(country);
@@ -1217,6 +1540,7 @@ void MainWindow::refreshPlayersTable()
         ui->tablePlayers->setItem(row, 5,
                                   new QTableWidgetItem(QString::fromStdString(player.role)));
     }
+    refreshScrimsTable();
 }
 
 void MainWindow::changeSelectedPlayerRole()
@@ -1564,6 +1888,35 @@ void MainWindow::undoLastRoleChange()
 void MainWindow::addCsvDataTabs()
 {
     const QString csvDirectory = findCsvDirectory();
+    const QString matchesFilePath =
+        QDir(csvDirectory).filePath("state_matches.csv");
+    const QStringList currentMatchHeaders = {
+        "match_id", "game_mode", "game_duration", "game_creation", "patch"
+    };
+    if (QFile::exists(matchesFilePath)) {
+        CsvTableData matches;
+        QString migrationError;
+        if (!core.loadCsvTable(matchesFilePath, currentMatchHeaders,
+                               &matches, &migrationError)) {
+            const QStringList legacyMatchHeaders = {
+                "match_id", "game_mode", "game_duration", "game_creation"
+            };
+            if (!core.loadCsvTable(matchesFilePath, legacyMatchHeaders,
+                                   &matches, &migrationError)) {
+                QMessageBox::warning(this, "No se pudieron cargar las partidas",
+                                     migrationError);
+                return;
+            }
+            for (QStringList& row : matches.rows) row.append(QString{});
+            matches.headers = currentMatchHeaders;
+            if (!core.saveCsvTable(matchesFilePath, matches, &migrationError)) {
+                QMessageBox::warning(this, "No se pudo actualizar la tabla de partidas",
+                                     migrationError);
+                return;
+            }
+        }
+    }
+
     const QString changesFilePath =
         QDir(csvDirectory).filePath("state_player_changes.csv");
     const QStringList currentChangeHeaders = {
@@ -1613,8 +1966,8 @@ void MainWindow::addCsvDataTabs()
           "mastery_level", "champion_points"},
          {"ID", "Invocador", "ID campeón", "Campeón", "Nivel", "Puntos"}},
         {"Partidas", "state_matches.csv",
-         {"match_id", "game_mode", "game_duration", "game_creation"},
-         {"ID partida", "Modo", "Duración (s)", "Fecha de creación"}},
+         {"match_id", "game_mode", "game_duration", "game_creation", "patch"},
+         {"ID partida", "Modo", "Duración (s)", "Fecha de creación", "Parche"}},
         {"Estadísticas", "state_stats.csv",
          {"stats_id", "match_id", "lol_user_id", "champion_id", "kills",
           "deaths", "assists", "win", "gold", "damage", "vision",
@@ -1651,6 +2004,36 @@ void MainWindow::addCsvDataTabs()
         view.status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         view.status->setMaximumHeight(view.status->sizeHint().height());
         layout->addWidget(view.status);
+        if (view.fileName == "state_masteries.csv") {
+            auto* masteryFilterLayout = new QHBoxLayout;
+            masteryFilterLayout->addWidget(
+                new QLabel("Filtrar cuentas por campeón:", page));
+            masteryChampionFilterCombo = new QComboBox(page);
+            masteryChampionFilterCombo->setMinimumWidth(220);
+            masteryFilterLayout->addWidget(masteryChampionFilterCombo);
+            masteryFilterLayout->addStretch();
+            layout->addLayout(masteryFilterLayout);
+            connect(masteryChampionFilterCombo,
+                    qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this]() {
+                if (CsvTableView* masteryView =
+                        findCsvTable(QStringLiteral("state_masteries.csv"))) {
+                    refreshCsvTable(*masteryView);
+                }
+            });
+        }
+        if (view.fileName == "state_matches.csv") {
+            auto* filterLayout = new QHBoxLayout;
+            filterLayout->addWidget(new QLabel("Filtrar por parche:", page));
+            patchFilterCombo = new QComboBox(page);
+            patchFilterCombo->addItem("Todos los parches");
+            patchFilterCombo->setMinimumWidth(180);
+            filterLayout->addWidget(patchFilterCombo);
+            filterLayout->addStretch();
+            layout->addLayout(filterLayout);
+            connect(patchFilterCombo, &QComboBox::currentTextChanged,
+                    this, &MainWindow::applyMatchPatchFilter);
+        }
         if (view.fileName == "state_contracts.csv") {
             auto* actions = new QHBoxLayout;
             view.addRowButton = new QPushButton("Agregar contrato", page);
@@ -1783,6 +2166,9 @@ void MainWindow::addCsvDataTabs()
 
 void MainWindow::addSummaryReportTabs()
 {
+    championPatchStatsCsvPath =
+        QDir(findCsvDirectory()).filePath("state_champion_patch_stats.csv");
+
     const auto addReport = [this](const QString& title, QTableWidget** tableOut) {
         auto* page = new QWidget(ui->dataTabs);
         auto* layout = new QVBoxLayout(page);
@@ -1823,7 +2209,881 @@ void MainWindow::addSummaryReportTabs()
     ui->dataTabs->addTab(recentPage, "Últimas cinco partidas");
     connect(recentAccountCombo, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this]() { refreshSummaryReports(); });
+
+    auto* comparisonPage = new QWidget(ui->dataTabs);
+    auto* comparisonLayout = new QVBoxLayout(comparisonPage);
+    auto* comparisonControls = new QHBoxLayout;
+    comparisonControls->addWidget(new QLabel("Jugador A:", comparisonPage));
+    comparisonFirstPlayerCombo = new QComboBox(comparisonPage);
+    comparisonFirstPlayerCombo->setMinimumWidth(190);
+    comparisonControls->addWidget(comparisonFirstPlayerCombo);
+    comparisonControls->addWidget(new QLabel("Jugador B:", comparisonPage));
+    comparisonSecondPlayerCombo = new QComboBox(comparisonPage);
+    comparisonSecondPlayerCombo->setMinimumWidth(190);
+    comparisonControls->addWidget(comparisonSecondPlayerCombo);
+    comparisonControls->addWidget(new QLabel("Últimas partidas:", comparisonPage));
+    kdaMatchCountSpin = new QSpinBox(comparisonPage);
+    kdaMatchCountSpin->setRange(1, 1000);
+    kdaMatchCountSpin->setValue(5);
+    comparisonControls->addWidget(kdaMatchCountSpin);
+    comparisonControls->addStretch();
+    comparisonLayout->addLayout(comparisonControls);
+    auto* comparisonHelp = new QLabel(
+        "Compara estadísticas locales de partidas CLASSIC guardadas. "
+        "El KDA se calcula como (K + A) / D sobre hasta las últimas N partidas "
+        "disponibles por jugador, usando consultas de rango con un árbol de segmentos.",
+        comparisonPage);
+    comparisonHelp->setWordWrap(true);
+    comparisonLayout->addWidget(comparisonHelp);
+    playerComparisonTable = new QTableWidget(comparisonPage);
+    playerComparisonTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    playerComparisonTable->setAlternatingRowColors(true);
+    playerComparisonTable->verticalHeader()->setVisible(true);
+    playerComparisonTable->setColumnCount(2);
+    playerComparisonTable->setHorizontalHeaderLabels({"Jugador A", "Jugador B"});
+    playerComparisonTable->setRowCount(7);
+    playerComparisonTable->setVerticalHeaderLabels(
+        {"Partidas", "Victorias", "WR", "Kills", "Deaths", "Assists", "KDA"});
+    playerComparisonTable->horizontalHeader()->setSectionResizeMode(
+        QHeaderView::Stretch);
+    comparisonLayout->addWidget(playerComparisonTable);
+    playerAnalyticsStatusLabel = new QLabel(comparisonPage);
+    playerAnalyticsStatusLabel->setWordWrap(true);
+    comparisonLayout->addWidget(playerAnalyticsStatusLabel);
+    ui->dataTabs->addTab(comparisonPage, "Comparador de jugadores");
+    connect(comparisonFirstPlayerCombo,
+            qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this]() { refreshPlayerAnalytics(); });
+    connect(comparisonSecondPlayerCombo,
+            qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this]() { refreshPlayerAnalytics(); });
+    connect(kdaMatchCountSpin, qOverload<int>(&QSpinBox::valueChanged),
+            this, [this]() { refreshPlayerAnalytics(); });
+
+    auto* patchPage = new QWidget(ui->dataTabs);
+    auto* patchLayout = new QVBoxLayout(patchPage);
+    auto* patchFilterLayout = new QHBoxLayout;
+    patchFilterLayout->addWidget(new QLabel("Liga/ámbito:", patchPage));
+    championPatchRegionCombo = new QComboBox(patchPage);
+    championPatchRegionCombo->setMinimumWidth(140);
+    patchFilterLayout->addWidget(championPatchRegionCombo);
+    patchFilterLayout->addWidget(new QLabel("Parche:", patchPage));
+    championPatchFilterCombo = new QComboBox(patchPage);
+    championPatchFilterCombo->setMinimumWidth(180);
+    patchFilterLayout->addWidget(championPatchFilterCombo);
+    auto* importChampionStatsButton =
+        new QPushButton("Importar CSV profesional", patchPage);
+    patchFilterLayout->addWidget(importChampionStatsButton);
+    patchFilterLayout->addStretch();
+    patchLayout->addLayout(patchFilterLayout);
+    championPatchTable = new QTableWidget(patchPage);
+    championPatchTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    championPatchTable->setAlternatingRowColors(true);
+    championPatchTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    championPatchTable->verticalHeader()->setVisible(false);
+    championPatchTable->setColumnCount(3);
+    championPatchTable->setHorizontalHeaderLabels(
+        {"Campeón", "WR profesional", "Partidas analizadas"});
+    championPatchTable->horizontalHeader()->setSectionResizeMode(
+        QHeaderView::ResizeToContents);
+    championPatchTable->horizontalHeader()->setSectionResizeMode(
+        0, QHeaderView::Stretch);
+    patchLayout->addWidget(championPatchTable);
+    championPatchStatusLabel = new QLabel(patchPage);
+    championPatchStatusLabel->setObjectName("championPatchStatus");
+    championPatchStatusLabel->setWordWrap(true);
+    patchLayout->addWidget(championPatchStatusLabel);
+    auto* patchHelp = new QLabel(
+        "El WR se calcula con victorias y apariciones de campeones en partidas "
+        "profesionales; no usa SoloQ ni tus partidas guardadas. Puedes importar "
+        "el CSV original de Oracle's Elixir o uno agregado "
+        "(region, patch, champion_name, winrate, games). "
+        "<a href=\"https://oracleselixir.com/tools/downloads\">Descargar CSV de Oracle's Elixir</a>.",
+        patchPage);
+    patchHelp->setObjectName("championPatchHelp");
+    patchHelp->setWordWrap(true);
+    patchHelp->setOpenExternalLinks(true);
+    patchLayout->addWidget(patchHelp);
+    ui->dataTabs->addTab(patchPage, "Winrate por parche");
+    connect(championPatchRegionCombo, &QComboBox::currentTextChanged,
+            this, [this]() { refreshChampionPatchReport(); });
+    connect(championPatchFilterCombo, &QComboBox::currentTextChanged,
+            this, [this]() { refreshChampionPatchReport(); });
+    connect(importChampionStatsButton, &QPushButton::clicked,
+            this, &MainWindow::importChampionPatchStats);
+    refreshChampionPatchReport();
     refreshSummaryReports();
+}
+
+void MainWindow::addScrimsTab()
+{
+    const QString csvDirectory = findCsvDirectory();
+    scrimsCsvPath = QDir(csvDirectory).filePath("state_scrims.csv");
+    scrimDraftCsvPath = QDir(csvDirectory).filePath("state_scrim_draft.csv");
+
+    auto* page = new QWidget(ui->dataTabs);
+    auto* layout = new QVBoxLayout(page);
+    auto* actions = new QHBoxLayout;
+    auto* addButton = new QPushButton("Registrar scrim", page);
+    auto* viewButton = new QPushButton("Ver scrim y draft", page);
+    actions->addWidget(addButton);
+    actions->addWidget(viewButton);
+    actions->addStretch();
+    layout->addLayout(actions);
+
+    scrimsTable = new QTableWidget(page);
+    scrimsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    scrimsTable->setAlternatingRowColors(true);
+    scrimsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    scrimsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    scrimsTable->verticalHeader()->setVisible(false);
+    scrimsTable->setColumnCount(7);
+    scrimsTable->setHorizontalHeaderLabels(
+        {"Fecha", "Rival", "Parche", "Resultado", "Marcador", "Alineación", "Notas"});
+    scrimsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    scrimsTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+    layout->addWidget(scrimsTable);
+
+    scrimsStatusLabel = new QLabel(page);
+    layout->addWidget(scrimsStatusLabel);
+    ui->dataTabs->addTab(page, "Scrims");
+
+    connect(addButton, &QPushButton::clicked, this, &MainWindow::addScrim);
+    connect(viewButton, &QPushButton::clicked, this, &MainWindow::viewSelectedScrim);
+    connect(scrimsTable, &QTableWidget::itemDoubleClicked, this,
+            [this](QTableWidgetItem*) { viewSelectedScrim(); });
+
+    refreshScrimsTable();
+}
+
+void MainWindow::refreshScrimsTable()
+{
+    if (!scrimsTable || !scrimsStatusLabel) return;
+
+    CsvTableData scrims;
+    QString error;
+    if (!core.loadCsvTable(scrimsCsvPath, scrimCsvHeaders(), &scrims, &error)) {
+        scrimsStatusLabel->setText(QString("No se pudieron cargar las scrims: %1").arg(error));
+        return;
+    }
+
+    HashTable<std::string, std::string> playerNames;
+    for (const Player& player : core.getPlayers()) {
+        playerNames.insert(player.idNumber,
+                           player.name + " " + player.lastName);
+    }
+
+    scrimsTable->setRowCount(scrims.rows.size());
+    const QStringList lineupColumns = {
+        "top_player_id", "jungle_player_id", "mid_player_id",
+        "adc_player_id", "support_player_id"
+    };
+    for (int row = 0; row < scrims.rows.size(); ++row) {
+        const QStringList& values = scrims.rows[row];
+        if (values.size() != scrimCsvHeaders().size()) {
+            scrimsStatusLabel->setText(
+                QString("La fila %1 de scrims tiene un formato inválido.").arg(row + 2));
+            scrimsTable->setRowCount(0);
+            return;
+        }
+
+        QStringList lineup;
+        for (int index = 0; index < lineupColumns.size(); ++index) {
+            const int column = scrims.headers.indexOf(lineupColumns[index]);
+            const QString playerId = values.value(column);
+            if (playerId.isEmpty()) continue;
+            const std::string* name = playerNames.find(playerId.toStdString());
+            lineup.append(name ? QString::fromStdString(*name) : playerId);
+        }
+
+        const QStringList displayValues = {
+            values.value(scrims.headers.indexOf("played_at")),
+            values.value(scrims.headers.indexOf("opponent")),
+            values.value(scrims.headers.indexOf("patch")),
+            values.value(scrims.headers.indexOf("result")),
+            QString("%1 - %2")
+                .arg(values.value(scrims.headers.indexOf("our_score")),
+                     values.value(scrims.headers.indexOf("opponent_score"))),
+            lineup.join(", "),
+            values.value(scrims.headers.indexOf("notes"))
+        };
+        for (int column = 0; column < displayValues.size(); ++column) {
+            auto* item = new QTableWidgetItem(displayValues[column]);
+            if (column == 0) {
+                item->setData(Qt::UserRole,
+                              values.value(scrims.headers.indexOf("scrim_id")));
+            }
+            scrimsTable->setItem(row, column, item);
+        }
+    }
+
+    scrimsStatusLabel->setText(
+        scrims.rows.isEmpty()
+            ? QStringLiteral("Aún no hay scrims registradas.")
+            : QString("%1 scrims registradas.").arg(scrims.rows.size()));
+}
+
+void MainWindow::addScrim()
+{
+    CsvTableData scrims;
+    CsvTableData draft;
+    CsvTableData champions;
+    QString error;
+    if (!core.loadCsvTable(scrimsCsvPath, scrimCsvHeaders(), &scrims, &error)
+        || !core.loadCsvTable(scrimDraftCsvPath, scrimDraftCsvHeaders(), &draft, &error)) {
+        QMessageBox::warning(this, "No se pudo registrar la scrim", error);
+        return;
+    }
+
+    CsvTableView* championsView = findCsvTable("state_champions.csv");
+    if (!championsView
+        || !core.loadCsvTable(championsView->filePath,
+                              {"champion_id", "champion_name"},
+                              &champions, &error)) {
+        QMessageBox::warning(this, "No se pudo registrar la scrim",
+                             championsView ? error
+                                           : QStringLiteral("No se encontró el catálogo de campeones."));
+        return;
+    }
+    if (champions.rows.isEmpty()) {
+        QMessageBox::information(this, "Catálogo vacío",
+                                 "Descarga primero el catálogo de campeones para registrar el draft.");
+        return;
+    }
+    if (core.getPlayers().isEmpty()) {
+        QMessageBox::information(this, "Sin jugadores",
+                                 "Registra jugadores antes de asociarlos a una scrim.");
+        return;
+    }
+
+    QVector<QPair<int, QString>> championOptions;
+    const int championIdColumn = champions.headers.indexOf("champion_id");
+    const int championNameColumn = champions.headers.indexOf("champion_name");
+    for (const QStringList& row : champions.rows) {
+        bool validId = false;
+        const int championId = row.value(championIdColumn).toInt(&validId);
+        const QString championName = row.value(championNameColumn).trimmed();
+        if (validId && championId > 0 && !championName.isEmpty()) {
+            championOptions.append(qMakePair(championId, championName));
+        }
+    }
+    if (championOptions.isEmpty()) {
+        QMessageBox::warning(this, "Catálogo inválido",
+                             "El catálogo no contiene campeones válidos.");
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle("Registrar scrim");
+    dialog.resize(780, 700);
+    auto* dialogLayout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    auto* date = new QDateEdit(QDate::currentDate(), &dialog);
+    date->setCalendarPopup(true);
+    auto* opponent = new QLineEdit(&dialog);
+    auto* patch = new QLineEdit(&dialog);
+    patch->setPlaceholderText("Ej. 15.16");
+    auto* result = new QComboBox(&dialog);
+    result->addItems({"Victoria", "Derrota", "Empate"});
+    auto* ourScore = new QSpinBox(&dialog);
+    auto* opponentScore = new QSpinBox(&dialog);
+    ourScore->setRange(0, 99);
+    opponentScore->setRange(0, 99);
+    auto* notes = new QLineEdit(&dialog);
+    notes->setPlaceholderText("Opcional");
+    form->addRow("Fecha:", date);
+    form->addRow("Rival:", opponent);
+    form->addRow("Parche:", patch);
+    form->addRow("Resultado:", result);
+    form->addRow("Puntuación de nuestro equipo:", ourScore);
+    form->addRow("Puntuación del rival:", opponentScore);
+    form->addRow("Notas:", notes);
+    dialogLayout->addLayout(form);
+
+    auto* lineupGroup = new QGroupBox("Alineación (opcional)", &dialog);
+    auto* lineupLayout = new QFormLayout(lineupGroup);
+    const QStringList roles = {"Top", "Jungla", "Mid", "ADC", "Support"};
+    QVector<QComboBox*> lineupCombos;
+    for (const QString& role : roles) {
+        auto* playerCombo = new QComboBox(lineupGroup);
+        playerCombo->addItem("Sin asignar", QString{});
+        for (const Player& player : core.getPlayers()) {
+            playerCombo->addItem(
+                QString("%1 %2 (%3)")
+                    .arg(QString::fromStdString(player.name),
+                         QString::fromStdString(player.lastName),
+                         QString::fromStdString(player.idNumber)),
+                QString::fromStdString(player.idNumber));
+        }
+        lineupCombos.append(playerCombo);
+        lineupLayout->addRow(role + ":", playerCombo);
+    }
+    dialogLayout->addWidget(lineupGroup);
+
+    auto* draftGroup = new QGroupBox("Acciones del draft (en orden)", &dialog);
+    auto* draftLayout = new QVBoxLayout(draftGroup);
+    auto* draftTable = new QTableWidget(draftGroup);
+    draftTable->setColumnCount(4);
+    draftTable->setHorizontalHeaderLabels({"Lado", "Acción", "Campeón", " "});
+    draftTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    draftTable->verticalHeader()->setVisible(false);
+    draftTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    draftLayout->addWidget(draftTable);
+    auto* draftButtons = new QHBoxLayout;
+    auto* addAction = new QPushButton("Añadir acción", draftGroup);
+    auto* removeAction = new QPushButton("Quitar acción seleccionada", draftGroup);
+    draftButtons->addWidget(addAction);
+    draftButtons->addWidget(removeAction);
+    draftButtons->addStretch();
+    draftLayout->addLayout(draftButtons);
+    dialogLayout->addWidget(draftGroup);
+
+    const auto appendDraftRow = [draftTable, &championOptions]() {
+        const int row = draftTable->rowCount();
+        draftTable->insertRow(row);
+
+        auto* side = new QComboBox(draftTable);
+        side->addItem("Nuestro equipo", "OUR");
+        side->addItem("Rival", "OPP");
+        draftTable->setCellWidget(row, 0, side);
+
+        auto* action = new QComboBox(draftTable);
+        action->addItem("Pick", "PICK");
+        action->addItem("Ban", "BAN");
+        draftTable->setCellWidget(row, 1, action);
+
+        auto* champion = new QComboBox(draftTable);
+        champion->addItem("Selecciona campeón...", 0);
+        for (const auto& option : championOptions) {
+            champion->addItem(option.second, option.first);
+        }
+        draftTable->setCellWidget(row, 2, champion);
+
+        auto* order = new QTableWidgetItem(QString::number(row + 1));
+        order->setFlags(order->flags() & ~Qt::ItemIsEditable);
+        draftTable->setItem(row, 3, order);
+    };
+    connect(addAction, &QPushButton::clicked, &dialog, appendDraftRow);
+    connect(removeAction, &QPushButton::clicked, &dialog, [draftTable]() {
+        const int row = draftTable->currentRow();
+        if (row >= 0) draftTable->removeRow(row);
+        for (int index = 0; index < draftTable->rowCount(); ++index) {
+            draftTable->item(index, 3)->setText(QString::number(index + 1));
+        }
+    });
+
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        if (opponent->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dialog, "Datos incompletos", "Indica el equipo rival.");
+            return;
+        }
+        static const QRegularExpression patchPattern("^[0-9]+\\.[0-9]+$");
+        if (!patchPattern.match(patch->text().trimmed()).hasMatch()) {
+            QMessageBox::warning(&dialog, "Parche inválido",
+                                 "Usa el formato mayor.menor, por ejemplo 15.16.");
+            return;
+        }
+        const int scoreDifference = ourScore->value() - opponentScore->value();
+        const QString selectedResult = result->currentText();
+        if ((selectedResult == "Victoria" && scoreDifference <= 0)
+            || (selectedResult == "Derrota" && scoreDifference >= 0)
+            || (selectedResult == "Empate" && scoreDifference != 0)) {
+            QMessageBox::warning(&dialog, "Resultado inconsistente",
+                                 "El resultado debe coincidir con el marcador.");
+            return;
+        }
+
+        HashSet<std::string> assignedPlayers;
+        for (QComboBox* playerCombo : lineupCombos) {
+            const QString playerId = playerCombo->currentData().toString();
+            if (!playerId.isEmpty()
+                && !assignedPlayers.insert(playerId.toStdString())) {
+                QMessageBox::warning(&dialog, "Alineación inválida",
+                                     "Un jugador no puede ocupar más de una posición.");
+                return;
+            }
+        }
+
+        HashSet<int> usedChampions;
+        for (int row = 0; row < draftTable->rowCount(); ++row) {
+            auto* champion = qobject_cast<QComboBox*>(draftTable->cellWidget(row, 2));
+            if (!champion || champion->currentData().toInt() <= 0) {
+                QMessageBox::warning(&dialog, "Draft incompleto",
+                                     QString("Selecciona un campeón en la acción %1.")
+                                         .arg(row + 1));
+                return;
+            }
+            const int championId = champion->currentData().toInt();
+            if (!usedChampions.insert(championId)) {
+                QMessageBox::warning(&dialog, "Draft inválido",
+                                     "Un campeón no puede repetirse en picks y bans.");
+                return;
+            }
+        }
+        dialog.accept();
+    });
+    dialogLayout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    int nextScrimId = 1;
+    for (const QStringList& row : scrims.rows) {
+        bool validId = false;
+        const int currentId =
+            row.value(scrims.headers.indexOf("scrim_id")).toInt(&validId);
+        if (!validId || currentId < 1) {
+            QMessageBox::warning(this, "CSV de scrims inválido",
+                                 "El archivo de scrims contiene un identificador inválido.");
+            return;
+        }
+        nextScrimId = qMax(nextScrimId, currentId + 1);
+    }
+
+    QStringList lineupIds;
+    for (QComboBox* playerCombo : lineupCombos) {
+        lineupIds.append(playerCombo->currentData().toString());
+    }
+    QStringList scrimRow = {
+        QString::number(nextScrimId),
+        date->date().toString(Qt::ISODate),
+        opponent->text().trimmed(),
+        patch->text().trimmed(),
+        result->currentText(),
+        QString::number(ourScore->value()),
+        QString::number(opponentScore->value()),
+        notes->text().trimmed()
+    };
+    scrimRow.append(lineupIds);
+
+    CsvTableData updatedScrims = scrims;
+    CsvTableData updatedDraft = draft;
+    QVector<QStringList> newDraftRows;
+    for (int row = 0; row < draftTable->rowCount(); ++row) {
+        auto* side = qobject_cast<QComboBox*>(draftTable->cellWidget(row, 0));
+        auto* action = qobject_cast<QComboBox*>(draftTable->cellWidget(row, 1));
+        auto* champion = qobject_cast<QComboBox*>(draftTable->cellWidget(row, 2));
+        newDraftRows.append({
+            QString::number(nextScrimId),
+            QString::number(row + 1),
+            side->currentData().toString(),
+            action->currentData().toString(),
+            QString::number(champion->currentData().toInt()),
+            champion->currentText()
+        });
+    }
+    updatedScrims.rows.append(scrimRow);
+    for (const QStringList& row : newDraftRows) updatedDraft.rows.append(row);
+
+    if (!core.saveCsvTable(scrimDraftCsvPath, updatedDraft, &error)) {
+        QMessageBox::warning(this, "No se pudo guardar el draft", error);
+        return;
+    }
+    if (!core.saveCsvTable(scrimsCsvPath, updatedScrims, &error)) {
+        QString rollbackError;
+        if (!core.saveCsvTable(scrimDraftCsvPath, draft, &rollbackError)) {
+            error += QString("\nNo se pudo revertir el draft: %1").arg(rollbackError);
+        }
+        QMessageBox::warning(this, "No se pudo guardar la scrim", error);
+        return;
+    }
+
+    refreshScrimsTable();
+    if (scrimsTable->rowCount() > 0) {
+        scrimsTable->selectRow(scrimsTable->rowCount() - 1);
+    }
+}
+
+void MainWindow::viewSelectedScrim()
+{
+    if (!scrimsTable || scrimsTable->currentRow() < 0) {
+        QMessageBox::information(this, "Selecciona una scrim",
+                                 "Selecciona una scrim de la lista para ver sus detalles.");
+        return;
+    }
+    const QTableWidgetItem* selectedItem = scrimsTable->item(scrimsTable->currentRow(), 0);
+    const QString scrimId = selectedItem
+        ? selectedItem->data(Qt::UserRole).toString() : QString{};
+    if (scrimId.isEmpty()) {
+        QMessageBox::warning(this, "Scrim inválida",
+                             "No se pudo identificar la scrim seleccionada.");
+        return;
+    }
+
+    CsvTableData scrims;
+    CsvTableData draft;
+    QString error;
+    if (!core.loadCsvTable(scrimsCsvPath, scrimCsvHeaders(), &scrims, &error)
+        || !core.loadCsvTable(scrimDraftCsvPath, scrimDraftCsvHeaders(), &draft, &error)) {
+        QMessageBox::warning(this, "No se pudieron cargar los detalles", error);
+        return;
+    }
+
+    QStringList scrimRow;
+    for (const QStringList& row : scrims.rows) {
+        if (row.value(scrims.headers.indexOf("scrim_id")) == scrimId) {
+            scrimRow = row;
+            break;
+        }
+    }
+    if (scrimRow.isEmpty()) {
+        QMessageBox::warning(this, "Scrim no encontrada",
+                             "La scrim seleccionada ya no existe en el archivo.");
+        return;
+    }
+
+    HashTable<std::string, QString> playerNames;
+    for (const Player& player : core.getPlayers()) {
+        playerNames.insert(
+            player.idNumber,
+            QString("%1 %2").arg(QString::fromStdString(player.name),
+                                  QString::fromStdString(player.lastName)));
+    }
+    const QStringList roles = {"Top", "Jungla", "Mid", "ADC", "Support"};
+    const QStringList lineupColumns = {
+        "top_player_id", "jungle_player_id", "mid_player_id",
+        "adc_player_id", "support_player_id"
+    };
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QString("Scrim vs %1").arg(
+        scrimRow.value(scrims.headers.indexOf("opponent"))));
+    dialog.resize(650, 540);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    const auto addDetail = [&](const QString& label, const QString& value) {
+        auto* valueLabel = new QLabel(value.isEmpty() ? "—" : value, &dialog);
+        valueLabel->setWordWrap(true);
+        form->addRow(label + ":", valueLabel);
+    };
+    addDetail("Fecha", scrimRow.value(scrims.headers.indexOf("played_at")));
+    addDetail("Parche", scrimRow.value(scrims.headers.indexOf("patch")));
+    addDetail("Resultado", scrimRow.value(scrims.headers.indexOf("result")));
+    addDetail("Marcador",
+              QString("%1 - %2")
+                  .arg(scrimRow.value(scrims.headers.indexOf("our_score")),
+                       scrimRow.value(scrims.headers.indexOf("opponent_score"))));
+    addDetail("Notas", scrimRow.value(scrims.headers.indexOf("notes")));
+    for (int index = 0; index < roles.size(); ++index) {
+        const QString playerId =
+            scrimRow.value(scrims.headers.indexOf(lineupColumns[index]));
+        if (playerId.isEmpty()) continue;
+        const QString* name = playerNames.find(playerId.toStdString());
+        addDetail(roles[index], name ? *name : playerId);
+    }
+    layout->addLayout(form);
+
+    auto* draftTable = new QTableWidget(&dialog);
+    draftTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    draftTable->setAlternatingRowColors(true);
+    draftTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    draftTable->verticalHeader()->setVisible(false);
+    draftTable->setColumnCount(4);
+    draftTable->setHorizontalHeaderLabels({"Orden", "Lado", "Acción", "Campeón"});
+    draftTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    layout->addWidget(draftTable);
+
+    QVector<QPair<int, QStringList>> actions;
+    for (const QStringList& row : draft.rows) {
+        if (row.value(draft.headers.indexOf("scrim_id")) != scrimId) continue;
+        bool validOrder = false;
+        const int order =
+            row.value(draft.headers.indexOf("action_order")).toInt(&validOrder);
+        if (validOrder) actions.append(qMakePair(order, row));
+    }
+    std::stable_sort(actions.begin(), actions.end(),
+                     [](const auto& left, const auto& right) {
+                         return left.first < right.first;
+                     });
+    draftTable->setRowCount(actions.size());
+    for (int row = 0; row < actions.size(); ++row) {
+        const QStringList& values = actions[row].second;
+        const QString side =
+            values.value(draft.headers.indexOf("side")) == "OUR"
+                ? QStringLiteral("Nuestro equipo") : QStringLiteral("Rival");
+        const QString action =
+            values.value(draft.headers.indexOf("action_type")) == "PICK"
+                ? QStringLiteral("Pick") : QStringLiteral("Ban");
+        const QStringList displayValues = {
+            QString::number(actions[row].first),
+            side,
+            action,
+            values.value(draft.headers.indexOf("champion_name"))
+        };
+        for (int column = 0; column < displayValues.size(); ++column) {
+            draftTable->setItem(row, column,
+                                new QTableWidgetItem(displayValues[column]));
+        }
+    }
+    if (actions.isEmpty()) {
+        draftTable->setRowCount(1);
+        auto* noDraft = new QTableWidgetItem("No se registraron acciones de draft.");
+        noDraft->setTextAlignment(Qt::AlignCenter);
+        draftTable->setItem(0, 0, noDraft);
+        draftTable->setSpan(0, 0, 1, 4);
+    }
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::refreshChampionPatchReport()
+{
+    if (!championPatchRegionCombo || !championPatchFilterCombo
+        || !championPatchTable || !championPatchStatusLabel) {
+        return;
+    }
+
+    CsvTableData data;
+    QString error;
+    if (!core.loadCsvTable(championPatchStatsCsvPath,
+                           globalChampionStatsCsvHeaders(), &data, &error)) {
+        championPatchTable->setRowCount(0);
+        championPatchStatusLabel->setText(
+            QString("No se pudieron cargar las estadísticas profesionales: %1").arg(error));
+        return;
+    }
+
+    const QRegularExpression patchPattern(
+        QStringLiteral("^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"));
+    QSet<QString> regionSet;
+    QSet<QString> championKeys;
+    for (int rowIndex = 0; rowIndex < data.rows.size(); ++rowIndex) {
+        const QStringList& row = data.rows[rowIndex];
+        const QString region = row[0].trimmed();
+        const QString patch = row[1].trimmed();
+        const QString championName = row[2].trimmed();
+        const QString rateText = row[3].trimmed();
+        bool rateValid = false;
+        const double winrate = rateText.toDouble(&rateValid);
+        bool gamesValid = false;
+        const int games = row[4].toInt(&gamesValid);
+        if (region.isEmpty() || !patchPattern.match(patch).hasMatch()
+            || championName.isEmpty() || !rateValid || !std::isfinite(winrate)
+            || winrate < 0.0
+            || winrate > 100.0 || !gamesValid || games <= 0) {
+            championPatchTable->setRowCount(0);
+            championPatchStatusLabel->setText(
+                QString("Datos inválidos en la fila %1 del CSV profesional.")
+                    .arg(rowIndex + 2));
+            return;
+        }
+
+        const QString normalizedRegion = region.toUpper();
+        const QString key = normalizedRegion + QChar(0x1f) + patch
+            + QChar(0x1f) + championName.toCaseFolded();
+        if (championKeys.contains(key)) {
+            championPatchTable->setRowCount(0);
+            championPatchStatusLabel->setText(
+                QString("El CSV repite el campeón %1 para %2, parche %3.")
+                    .arg(championName, normalizedRegion, patch));
+            return;
+        }
+        championKeys.insert(key);
+        regionSet.insert(normalizedRegion);
+    }
+
+    if (data.rows.isEmpty()) {
+        const QSignalBlocker regionBlocker(championPatchRegionCombo);
+        const QSignalBlocker patchBlocker(championPatchFilterCombo);
+        championPatchRegionCombo->clear();
+        championPatchFilterCombo->clear();
+        championPatchTable->setRowCount(0);
+        championPatchStatusLabel->setText(
+            "Aún no hay datos agregados. Importa un CSV para ver el WR general.");
+        return;
+    }
+
+    QStringList regions = regionSet.values();
+    regions.sort(Qt::CaseInsensitive);
+    const QString previousRegion = championPatchRegionCombo->currentText();
+    {
+        const QSignalBlocker blocker(championPatchRegionCombo);
+        championPatchRegionCombo->clear();
+        championPatchRegionCombo->addItems(regions);
+        int selectedIndex = championPatchRegionCombo->findText(
+            previousRegion, Qt::MatchFixedString);
+        if (selectedIndex < 0) {
+            selectedIndex = championPatchRegionCombo->findText(
+                QStringLiteral("GLOBAL"), Qt::MatchFixedString);
+        }
+        championPatchRegionCombo->setCurrentIndex(
+            selectedIndex >= 0 ? selectedIndex : 0);
+    }
+
+    const QString selectedRegion = championPatchRegionCombo->currentText();
+    QStringList patches;
+    for (const QStringList& row : data.rows) {
+        if (row[0].trimmed().compare(selectedRegion, Qt::CaseInsensitive) == 0) {
+            patches.append(row[1].trimmed());
+        }
+    }
+    std::sort(patches.begin(), patches.end(),
+              [](const QString& left, const QString& right) {
+                  const QStringList leftParts = left.split(QLatin1Char('.'));
+                  const QStringList rightParts = right.split(QLatin1Char('.'));
+                  const int leftMajor = leftParts.value(0).toInt();
+                  const int rightMajor = rightParts.value(0).toInt();
+                  if (leftMajor != rightMajor) return leftMajor < rightMajor;
+                  const int leftMinor = leftParts.value(1).toInt();
+                  const int rightMinor = rightParts.value(1).toInt();
+                  if (leftMinor != rightMinor) return leftMinor < rightMinor;
+                  return left < right;
+              });
+    patches.removeDuplicates();
+    const QString previousPatch = championPatchFilterCombo->currentText();
+    {
+        const QSignalBlocker blocker(championPatchFilterCombo);
+        championPatchFilterCombo->clear();
+        championPatchFilterCombo->addItems(patches);
+        int selectedIndex = championPatchFilterCombo->findText(
+            previousPatch, Qt::MatchFixedString);
+        if (selectedIndex < 0) selectedIndex = patches.size() - 1;
+        championPatchFilterCombo->setCurrentIndex(selectedIndex);
+    }
+
+    const QString selectedPatch = championPatchFilterCombo->currentText();
+    QVector<QStringList> visibleRows;
+    for (const QStringList& row : data.rows) {
+        if (row[0].trimmed().compare(selectedRegion, Qt::CaseInsensitive) == 0
+            && row[1].trimmed() == selectedPatch) {
+            visibleRows.append(row);
+        }
+    }
+    std::stable_sort(visibleRows.begin(), visibleRows.end(),
+                     [](const QStringList& left, const QStringList& right) {
+        const double leftRate = left[3].toDouble();
+        const double rightRate = right[3].toDouble();
+        if (leftRate != rightRate) return leftRate > rightRate;
+        const int leftGames = left[4].toInt();
+        const int rightGames = right[4].toInt();
+        if (leftGames != rightGames) return leftGames > rightGames;
+        return left[2].compare(right[2], Qt::CaseInsensitive) < 0;
+    });
+
+    championPatchTable->setRowCount(visibleRows.size());
+    for (int rowIndex = 0; rowIndex < visibleRows.size(); ++rowIndex) {
+        const QStringList& row = visibleRows[rowIndex];
+        const QStringList values = {
+            row[2],
+            QString("%1%").arg(row[3].toDouble(), 0, 'f', 1),
+            QString::number(row[4].toInt())
+        };
+        for (int column = 0; column < values.size(); ++column) {
+            championPatchTable->setItem(
+                rowIndex, column, new QTableWidgetItem(values[column]));
+        }
+    }
+
+    championPatchStatusLabel->setText(
+        QString("%1 campeones · liga/ámbito %2 · parche %3 · partidas profesionales.")
+            .arg(visibleRows.size())
+            .arg(selectedRegion, selectedPatch));
+}
+
+void MainWindow::importChampionPatchStats()
+{
+    const QString sourcePath = QFileDialog::getOpenFileName(
+        this, "Importar CSV de Oracle's Elixir o estadísticas agregadas",
+        findCsvDirectory(),
+        "Archivos CSV (*.csv)");
+    if (sourcePath.isEmpty()) return;
+
+    CsvTableData imported;
+    QString error;
+    if (!core.loadCsvTable(sourcePath, globalChampionStatsCsvHeaders(),
+                           &imported, &error)) {
+        if (!core.loadOracleElixirChampionStats(sourcePath, &imported, &error)) {
+            QMessageBox::warning(
+                this, "CSV de estadísticas inválido",
+                QString("%1\n\nSe acepta el CSV de partidas de Oracle's Elixir "
+                        "o el encabezado agregado: %2")
+                    .arg(error, globalChampionStatsCsvHeaders().join(',')));
+            return;
+        }
+    }
+    if (imported.rows.isEmpty()) {
+        QMessageBox::warning(this, "CSV vacío",
+                             "El archivo no contiene estadísticas para importar.");
+        return;
+    }
+
+    const QRegularExpression patchPattern(
+        QStringLiteral("^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"));
+    QSet<QString> importedKeys;
+    QSet<QString> importedGroups;
+    QVector<QStringList> normalizedRows;
+    for (int rowIndex = 0; rowIndex < imported.rows.size(); ++rowIndex) {
+        const QStringList& row = imported.rows[rowIndex];
+        const QString region = row[0].trimmed().toUpper();
+        const QString patch = row[1].trimmed();
+        const QString championName = row[2].trimmed();
+        QString rateText = row[3].trimmed();
+        if (rateText.endsWith(QLatin1Char('%'))) rateText.chop(1);
+        bool rateValid = false;
+        const double winrate = rateText.trimmed().toDouble(&rateValid);
+        bool gamesValid = false;
+        const int games = row[4].toInt(&gamesValid);
+        if (region.isEmpty() || !patchPattern.match(patch).hasMatch()
+            || championName.isEmpty() || !rateValid || !std::isfinite(winrate)
+            || winrate < 0.0
+            || winrate > 100.0 || !gamesValid || games <= 0) {
+            QMessageBox::warning(
+                this, "Fila de estadísticas inválida",
+                QString("Revisa la fila %1: región, parche, campeón, WR (0–100) "
+                        "y partidas (> 0) son obligatorios.")
+                    .arg(rowIndex + 2));
+            return;
+        }
+
+        const QString group = region + QChar(0x1f) + patch;
+        const QString key = group + QChar(0x1f) + championName.toCaseFolded();
+        if (importedKeys.contains(key)) {
+            QMessageBox::warning(
+                this, "Campeón duplicado",
+                QString("%1 aparece más de una vez para %2, parche %3.")
+                    .arg(championName, region, patch));
+            return;
+        }
+        importedKeys.insert(key);
+        importedGroups.insert(group);
+        normalizedRows.append({
+            region, patch, championName,
+            QString::number(winrate, 'f', 4), QString::number(games)
+        });
+    }
+
+    CsvTableData existing;
+    if (!core.loadCsvTable(championPatchStatsCsvPath,
+                           globalChampionStatsCsvHeaders(), &existing, &error)) {
+        QMessageBox::warning(
+            this, "No se pudo actualizar el CSV de estadísticas", error);
+        return;
+    }
+    QVector<QStringList> mergedRows;
+    for (const QStringList& row : existing.rows) {
+        const QString group = row[0].trimmed().toUpper() + QChar(0x1f)
+            + row[1].trimmed();
+        if (!importedGroups.contains(group)) mergedRows.append(row);
+    }
+    for (const QStringList& row : normalizedRows) mergedRows.append(row);
+
+    CsvTableData updated{globalChampionStatsCsvHeaders(), mergedRows};
+    if (!core.saveCsvTable(championPatchStatsCsvPath, updated, &error)) {
+        QMessageBox::warning(
+            this, "No se pudieron guardar las estadísticas", error);
+        return;
+    }
+
+    refreshChampionPatchReport();
+    ui->statusbar->showMessage(
+        QString("%1 filas agregadas o actualizadas desde el CSV.")
+            .arg(normalizedRows.size()), 8000);
 }
 
 void MainWindow::refreshSummaryReports()
@@ -1835,9 +3095,12 @@ void MainWindow::refreshSummaryReports()
     CsvTableView* championsView = findCsvTable("state_champions.csv");
     if (!teamsView || !contractsView || !matchesView || !statsView
         || !championsView || !registeredPlayersTable || !badPerformersTable
-        || !freeAgentsTable || !recentAccountCombo || !recentMatchesTable) {
+        || !freeAgentsTable || !recentAccountCombo || !recentMatchesTable
+        || !championPatchFilterCombo || !championPatchTable) {
         return;
     }
+
+    refreshPlayerAnalytics();
 
     CsvTableData teams;
     CsvTableData contracts;
@@ -2075,6 +3338,221 @@ void MainWindow::refreshSummaryReports()
     }
 }
 
+void MainWindow::refreshPlayerAnalytics()
+{
+    if (!comparisonFirstPlayerCombo || !comparisonSecondPlayerCombo
+        || !kdaMatchCountSpin || !playerComparisonTable
+        || !playerAnalyticsStatusLabel) {
+        return;
+    }
+
+    CsvTableView* statsView = findCsvTable(QStringLiteral("state_stats.csv"));
+    CsvTableView* matchesView = findCsvTable(QStringLiteral("state_matches.csv"));
+    if (!statsView || !matchesView) {
+        playerAnalyticsStatusLabel->setText(
+            "No se encontraron las tablas de partidas y estadísticas.");
+        playerComparisonTable->setRowCount(0);
+        return;
+    }
+
+    CsvTableData stats;
+    CsvTableData matches;
+    QString error;
+    if (!core.loadCsvTable(statsView->filePath, statsView->csvHeaders,
+                           &stats, &error)
+        || !core.loadCsvTable(matchesView->filePath, matchesView->csvHeaders,
+                              &matches, &error)) {
+        playerAnalyticsStatusLabel->setText(
+            QString("No se pudieron cargar las estadísticas para comparar: %1")
+                .arg(error));
+        playerComparisonTable->setRowCount(0);
+        return;
+    }
+
+    struct PlayerMatchEntry {
+        qint64 creation = 0;
+        int sequence = 0;
+        KdaTotals totals;
+    };
+    QHash<int, QString> playerByAccount;
+    QHash<QString, QString> playerNames;
+    for (const Player& player : core.getPlayers()) {
+        const QString playerId = QString::fromStdString(player.idNumber);
+        playerNames.insert(
+            playerId,
+            QString("%1 %2 (%3)")
+                .arg(QString::fromStdString(player.name),
+                     QString::fromStdString(player.lastName), playerId)
+                .trimmed());
+    }
+    for (const LoLUser& user : core.getLolUsers()) {
+        playerByAccount.insert(
+            user.userId, QString::fromStdString(user.playerIdNumber));
+    }
+
+    QHash<QString, QStringList> matchById;
+    for (const QStringList& row : matches.rows) matchById.insert(row[0], row);
+
+    QHash<QString, QVector<PlayerMatchEntry>> matchesByPlayer;
+    int invalidStatsRows = 0;
+    int sequence = 0;
+    for (const QStringList& row : stats.rows) {
+        bool accountValid = false;
+        const int accountId = row[2].toInt(&accountValid);
+        if (!accountValid) {
+            ++invalidStatsRows;
+            continue;
+        }
+        const QString playerId = playerByAccount.value(accountId);
+        if (playerId.isEmpty()) continue;
+
+        const auto matchIt = matchById.constFind(row[1]);
+        if (matchIt == matchById.cend()
+            || matchIt->value(1).compare(QStringLiteral("CLASSIC"),
+                                         Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        bool durationValid = false;
+        const int duration = matchIt->value(2).toInt(&durationValid);
+        if (!durationValid || duration < 300) continue;
+
+        bool killsValid = false;
+        bool deathsValid = false;
+        bool assistsValid = false;
+        bool winValid = false;
+        const qint64 kills = row[4].toLongLong(&killsValid);
+        const qint64 deaths = row[5].toLongLong(&deathsValid);
+        const qint64 assists = row[6].toLongLong(&assistsValid);
+        const int win = row[7].toInt(&winValid);
+        if (!killsValid || !deathsValid || !assistsValid || !winValid
+            || kills < 0 || deaths < 0 || assists < 0
+            || (win != 0 && win != 1)) {
+            ++invalidStatsRows;
+            continue;
+        }
+
+        bool creationValid = false;
+        qint64 creation = matchIt->value(3).toLongLong(&creationValid);
+        if (!creationValid) creation = 0;
+        matchesByPlayer[playerId].append({
+            creation,
+            sequence++,
+            {kills, deaths, assists, win, 1}
+        });
+    }
+
+    for (auto it = matchesByPlayer.begin(); it != matchesByPlayer.end(); ++it) {
+        std::stable_sort(
+            it.value().begin(), it.value().end(),
+            [](const PlayerMatchEntry& left, const PlayerMatchEntry& right) {
+                if (left.creation != right.creation) {
+                    return left.creation < right.creation;
+                }
+                return left.sequence < right.sequence;
+            });
+    }
+
+    const QString previousFirst = comparisonFirstPlayerCombo->currentData().toString();
+    const QString previousSecond = comparisonSecondPlayerCombo->currentData().toString();
+    {
+        const QSignalBlocker firstBlocker(comparisonFirstPlayerCombo);
+        const QSignalBlocker secondBlocker(comparisonSecondPlayerCombo);
+        comparisonFirstPlayerCombo->clear();
+        comparisonSecondPlayerCombo->clear();
+        for (const Player& player : core.getPlayers()) {
+            const QString playerId = QString::fromStdString(player.idNumber);
+            const QString label = playerNames.value(playerId, playerId);
+            comparisonFirstPlayerCombo->addItem(label, playerId);
+            comparisonSecondPlayerCombo->addItem(label, playerId);
+        }
+        if (comparisonFirstPlayerCombo->count() == 0) {
+            comparisonFirstPlayerCombo->addItem("Sin jugadores", QString{});
+            comparisonSecondPlayerCombo->addItem("Sin jugadores", QString{});
+        } else {
+            int firstIndex = comparisonFirstPlayerCombo->findData(previousFirst);
+            if (firstIndex < 0) firstIndex = 0;
+            comparisonFirstPlayerCombo->setCurrentIndex(firstIndex);
+
+            int secondIndex = comparisonSecondPlayerCombo->findData(previousSecond);
+            if (secondIndex < 0) {
+                secondIndex = comparisonSecondPlayerCombo->count() > 1 ? 1 : 0;
+            }
+            comparisonSecondPlayerCombo->setCurrentIndex(secondIndex);
+        }
+    }
+
+    const int requestedGames = kdaMatchCountSpin->value();
+    const auto valuesForPlayer =
+        [&matchesByPlayer, requestedGames](const QString& playerId) {
+            QStringList values(7, QStringLiteral("—"));
+            const auto playerMatches = matchesByPlayer.constFind(playerId);
+            if (playerMatches == matchesByPlayer.cend()
+                || playerMatches->isEmpty()) {
+                return values;
+            }
+
+            std::vector<KdaTotals> totals;
+            totals.reserve(static_cast<std::size_t>(playerMatches->size()));
+            for (const PlayerMatchEntry& match : *playerMatches) {
+                totals.push_back(match.totals);
+            }
+            const SegmentTree<KdaTotals, AddKdaTotals> tree(
+                totals, KdaTotals{}, AddKdaTotals{});
+            const int count = qMin(requestedGames, playerMatches->size());
+            const KdaTotals summary =
+                tree.query(playerMatches->size() - count, playerMatches->size());
+            values = {
+                QString::number(summary.games),
+                QString::number(summary.wins),
+                QString("%1%").arg(
+                    100.0 * static_cast<double>(summary.wins) / summary.games,
+                    0, 'f', 1),
+                QString::number(summary.kills),
+                QString::number(summary.deaths),
+                QString::number(summary.assists),
+                QString::number(
+                    summary.deaths == 0
+                        ? static_cast<double>(summary.kills + summary.assists)
+                        : static_cast<double>(summary.kills + summary.assists)
+                              / static_cast<double>(summary.deaths),
+                    'f', 2)
+            };
+            return values;
+        };
+
+    const QString firstPlayerId = comparisonFirstPlayerCombo->currentData().toString();
+    const QString secondPlayerId = comparisonSecondPlayerCombo->currentData().toString();
+    playerComparisonTable->setColumnCount(2);
+    playerComparisonTable->setHorizontalHeaderLabels({
+        comparisonFirstPlayerCombo->currentText(),
+        comparisonSecondPlayerCombo->currentText()
+    });
+    playerComparisonTable->setRowCount(7);
+    const QStringList firstValues = valuesForPlayer(firstPlayerId);
+    const QStringList secondValues = valuesForPlayer(secondPlayerId);
+    for (int row = 0; row < 7; ++row) {
+        playerComparisonTable->setItem(
+            row, 0, new QTableWidgetItem(firstValues[row]));
+        playerComparisonTable->setItem(
+            row, 1, new QTableWidgetItem(secondValues[row]));
+    }
+
+    const int firstAvailable = matchesByPlayer.value(firstPlayerId).size();
+    const int secondAvailable = matchesByPlayer.value(secondPlayerId).size();
+    playerAnalyticsStatusLabel->setText(
+        QString("Últimas %1 partidas CLASSIC completas guardadas: jugador A %2/%3, "
+                "jugador B %4/%5.%6")
+            .arg(requestedGames)
+            .arg(qMin(requestedGames, firstAvailable))
+            .arg(firstAvailable)
+            .arg(qMin(requestedGames, secondAvailable))
+            .arg(secondAvailable)
+            .arg(invalidStatsRows > 0
+                     ? QString(" Se omitieron %1 filas con estadísticas inválidas.")
+                           .arg(invalidStatsRows)
+                     : QString{}));
+}
+
 void MainWindow::refreshCsvTable(CsvTableView& view)
 {
     CsvTableData data;
@@ -2090,6 +3568,68 @@ void MainWindow::refreshCsvTable(CsvTableView& view)
     if (!view.table) return;
 
     if (view.fileName == "state_masteries.csv") {
+        SparseMatrix<qint64> masteriesByAccountAndChampion;
+        QHash<int, QString> masteryChampionNames;
+        for (const QStringList& row : data.rows) {
+            bool accountValid = false;
+            bool championValid = false;
+            bool pointsValid = false;
+            const int accountId = row[1].toInt(&accountValid);
+            const int championId = row[2].toInt(&championValid);
+            const qint64 points = row[5].toLongLong(&pointsValid);
+            if (!accountValid || !championValid || !pointsValid || points <= 0) {
+                continue;
+            }
+            masteriesByAccountAndChampion.set(accountId, championId, points);
+            masteryChampionNames.insert(championId, row[3]);
+        }
+
+        int selectedChampionId = -1;
+        if (masteryChampionFilterCombo) {
+            bool previousSelectionValid = false;
+            const int previousSelection =
+                masteryChampionFilterCombo->currentData().toInt(
+                    &previousSelectionValid);
+            const QSignalBlocker blocker(masteryChampionFilterCombo);
+            masteryChampionFilterCombo->clear();
+            masteryChampionFilterCombo->addItem("Todos los campeones", -1);
+            QVector<int> championIds = masteryChampionNames.keys().toVector();
+            std::sort(championIds.begin(), championIds.end(),
+                      [&masteryChampionNames](int left, int right) {
+                return masteryChampionNames.value(left).compare(
+                           masteryChampionNames.value(right),
+                           Qt::CaseInsensitive) < 0;
+            });
+            for (const int championId : championIds) {
+                masteryChampionFilterCombo->addItem(
+                    masteryChampionNames.value(championId), championId);
+            }
+            int selectedIndex =
+                previousSelectionValid
+                    ? masteryChampionFilterCombo->findData(previousSelection)
+                    : 0;
+            if (selectedIndex < 0) selectedIndex = 0;
+            masteryChampionFilterCombo->setCurrentIndex(selectedIndex);
+            selectedChampionId =
+                masteryChampionFilterCombo->currentData().toInt();
+        }
+
+        if (selectedChampionId >= 0) {
+            QSet<int> accountsWithChampion;
+            for (const int accountId :
+                 masteriesByAccountAndChampion.rowsInColumn(selectedChampionId)) {
+                accountsWithChampion.insert(accountId);
+            }
+            QVector<QStringList> filteredRows;
+            for (const QStringList& row : data.rows) {
+                if (row[2].toInt() == selectedChampionId
+                    && accountsWithChampion.contains(row[1].toInt())) {
+                    filteredRows.append(row);
+                }
+            }
+            data.rows = filteredRows;
+        }
+
         QStringList accountOrder;
         QHash<QString, QVector<QStringList>> masteriesByAccount;
         for (const QStringList& row : data.rows) {
@@ -2220,6 +3760,9 @@ void MainWindow::refreshCsvTable(CsvTableView& view)
             QString text = data.rows[row][column];
             if (view.fileName == "state_masteries.csv" && column == 0) {
                 text = QString::number(row + 1);
+            } else if (view.fileName == "state_matches.csv" && column == 4
+                       && text.isEmpty()) {
+                text = "Sin parche";
             } else if ((view.fileName == "state_stats.csv" && column == 2)
                 || (view.fileName == "state_masteries.csv" && column == 1)) {
                 const QString summoner = summonerNames.value(text.toInt(), text);
@@ -2269,6 +3812,39 @@ void MainWindow::refreshCsvTable(CsvTableView& view)
             ? QString("%1: sin registros.").arg(view.title)
             : QString("%1 registros cargados desde %2.")
                   .arg(data.rows.size()).arg(view.fileName));
+
+    if (view.fileName == "state_matches.csv" && patchFilterCombo) {
+        const QString currentFilter = patchFilterCombo->currentText();
+        QSet<QString> patches;
+        for (const QStringList& row : data.rows) {
+            patches.insert(row[4].isEmpty() ? QStringLiteral("Sin parche") : row[4]);
+        }
+        QStringList sortedPatches = patches.values();
+        sortedPatches.sort(Qt::CaseInsensitive);
+        {
+            const QSignalBlocker blocker(patchFilterCombo);
+            patchFilterCombo->clear();
+            patchFilterCombo->addItem("Todos los parches");
+            patchFilterCombo->addItems(sortedPatches);
+            const int index = patchFilterCombo->findText(currentFilter);
+            patchFilterCombo->setCurrentIndex(index >= 0 ? index : 0);
+        }
+        applyMatchPatchFilter();
+    }
+}
+
+void MainWindow::applyMatchPatchFilter()
+{
+    CsvTableView* matchesView = findCsvTable("state_matches.csv");
+    if (!matchesView || !matchesView->table || !patchFilterCombo) return;
+
+    const QString selectedPatch = patchFilterCombo->currentText();
+    for (int row = 0; row < matchesView->table->rowCount(); ++row) {
+        const QTableWidgetItem* patchItem = matchesView->table->item(row, 4);
+        const QString rowPatch = patchItem ? patchItem->text() : QStringLiteral("Sin parche");
+        matchesView->table->setRowHidden(
+            row, selectedPatch != "Todos los parches" && rowPatch != selectedPatch);
+    }
 }
 
 void MainWindow::downloadChampionCatalog()
@@ -3071,12 +4647,18 @@ void MainWindow::fetchNextRiotMatch(int accountIndex, const QString& puuid)
     const int userId = core.getLolUsers()[accountIndex].userId;
     while (riotStatsMatchIndex < riotStatsMatchIds.size()) {
         const QString& matchId = riotStatsMatchIds[riotStatsMatchIndex];
-        const bool alreadySaved = std::any_of(
+        const bool statsAlreadySaved = std::any_of(
             riotStatsRows.rows.cbegin(), riotStatsRows.rows.cend(),
             [matchId, userId](const QStringList& row) {
                 return row[1] == matchId && row[2].toInt() == userId;
             });
-        if (!alreadySaved) break;
+        const bool patchAlreadySaved = std::any_of(
+            riotStatsMatches.rows.cbegin(), riotStatsMatches.rows.cend(),
+            [matchId](const QStringList& row) {
+                return row[0] == matchId && row.size() > 4
+                    && !row[4].trimmed().isEmpty();
+            });
+        if (!statsAlreadySaved || !patchAlreadySaved) break;
         ++riotStatsMatchIndex;
     }
 
@@ -3160,16 +4742,24 @@ void MainWindow::fetchNextRiotMatch(int accountIndex, const QString& puuid)
         }
 
         CsvTableData updatedMatches = riotStatsMatches;
-        const bool matchExists = std::any_of(
-            updatedMatches.rows.cbegin(), updatedMatches.rows.cend(),
+        const QStringList versionParts =
+            info.value("gameVersion").toString().split(QLatin1Char('.'));
+        const QString patch = versionParts.size() >= 2
+            ? versionParts[0] + QLatin1Char('.') + versionParts[1]
+            : QString{};
+        auto matchIt = std::find_if(
+            updatedMatches.rows.begin(), updatedMatches.rows.end(),
             [&matchId](const QStringList& row) { return row[0] == matchId; });
-        if (!matchExists) {
+        if (matchIt == updatedMatches.rows.end()) {
             updatedMatches.rows.append({
                 matchId,
                 info.value("gameMode").toString(),
                 QString::number(info.value("gameDuration").toInt()),
-                QString::number(info.value("gameCreation").toVariant().toLongLong())
+                QString::number(info.value("gameCreation").toVariant().toLongLong()),
+                patch
             });
+        } else if (matchIt->size() >= 5 && (*matchIt)[4].trimmed().isEmpty()) {
+            (*matchIt)[4] = patch;
         }
 
         int nextStatsId = 1;
@@ -3198,7 +4788,7 @@ void MainWindow::fetchNextRiotMatch(int accountIndex, const QString& puuid)
         } else if (kills + assists > deaths * 3) {
             performanceStatus = "Excelente Rendimiento";
         }
-        updatedStats.rows.append({
+        QStringList statRow = {
             QString::number(nextStatsId),
             matchId,
             QString::number(userId),
@@ -3211,7 +4801,18 @@ void MainWindow::fetchNextRiotMatch(int accountIndex, const QString& puuid)
             QString::number(participant.value("totalDamageDealtToChampions").toInt()),
             QString::number(participant.value("visionScore").toInt()),
             performanceStatus
-        });
+        };
+        auto existingStatsIt = std::find_if(
+            updatedStats.rows.begin(), updatedStats.rows.end(),
+            [&matchId, userId](const QStringList& row) {
+                return row[1] == matchId && row[2].toInt() == userId;
+            });
+        if (existingStatsIt != updatedStats.rows.end()) {
+            statRow[0] = (*existingStatsIt)[0];
+            *existingStatsIt = statRow;
+        } else {
+            updatedStats.rows.append(statRow);
+        }
 
         QString error;
         if (!core.saveCsvTable(matchesView->filePath, updatedMatches, &error)) {

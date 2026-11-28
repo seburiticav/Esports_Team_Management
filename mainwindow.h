@@ -11,7 +11,10 @@
 class QLabel;
 class QPushButton;
 class QComboBox;
+class QSpinBox;
 class QPixmap;
+class QCompleter;
+class QStringListModel;
 QT_BEGIN_NAMESPACE
 namespace Ui {
 class MainWindow;
@@ -61,9 +64,18 @@ private:
     void finishLolAccountUpdate(int index, const QString& error = {});
     void refreshPlayersTable();
     void refreshLolUsersTable();
+    void configureSectionNavigation();
     void addCsvDataTabs();
     void addSummaryReportTabs();
+    void addScrimsTab();
+    void refreshScrimsTable();
+    void addScrim();
+    void viewSelectedScrim();
+    void applyMatchPatchFilter();
     void refreshSummaryReports();
+    void refreshPlayerAnalytics();
+    void refreshChampionPatchReport();
+    void importChampionPatchStats();
     void refreshCsvTable(CsvTableView& view);
     void addContract();
     void editSelectedContract();
@@ -86,13 +98,33 @@ private:
 
     Ui::MainWindow *ui;
     EsportsCore core;
+    HashTable<std::string, int> playerIndicesById;
+    Trie playerNameTrie;
+    QCompleter* playerSearchCompleter = nullptr;
+    QStringListModel* playerSearchModel = nullptr;
     QString playersCsvPath;
     QString lolUsersCsvPath;
+    QString championPatchStatsCsvPath;
+    QString scrimsCsvPath;
+    QString scrimDraftCsvPath;
     QTableWidget* registeredPlayersTable = nullptr;
     QTableWidget* badPerformersTable = nullptr;
     QTableWidget* freeAgentsTable = nullptr;
     QTableWidget* recentMatchesTable = nullptr;
+    QTableWidget* championPatchTable = nullptr;
+    QTableWidget* playerComparisonTable = nullptr;
+    QTableWidget* scrimsTable = nullptr;
+    QLabel* scrimsStatusLabel = nullptr;
+    QLabel* championPatchStatusLabel = nullptr;
     QComboBox* recentAccountCombo = nullptr;
+    QComboBox* patchFilterCombo = nullptr;
+    QComboBox* championPatchRegionCombo = nullptr;
+    QComboBox* championPatchFilterCombo = nullptr;
+    QComboBox* masteryChampionFilterCombo = nullptr;
+    QComboBox* comparisonFirstPlayerCombo = nullptr;
+    QComboBox* comparisonSecondPlayerCombo = nullptr;
+    QSpinBox* kdaMatchCountSpin = nullptr;
+    QLabel* playerAnalyticsStatusLabel = nullptr;
     QPushButton* downloadDataButton = nullptr;
     QNetworkAccessManager networkManager;
     QVector<CsvTableView> csvTableViews;

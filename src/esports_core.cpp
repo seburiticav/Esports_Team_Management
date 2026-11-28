@@ -2,7 +2,10 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QTextStream>
 #include <algorithm>
 
@@ -442,6 +445,162 @@ bool EsportsCore::loadCsvTable(const QString& filePath, const QStringList& heade
     }
 
     *table = loadedTable;
+    return true;
+}
+
+bool EsportsCore::loadOracleElixirChampionStats(
+    const QString& filePath, CsvTableData* stats, QString* errorMessage) const
+{
+    if (!stats) {
+        if (errorMessage) *errorMessage = QStringLiteral("La tabla de salida no es válida.");
+        return false;
+    }
+
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (errorMessage) *errorMessage = file.errorString();
+        return false;
+    }
+
+    QTextStream input(&file);
+    QString headerLine = input.readLine();
+    if (headerLine.startsWith(QChar(0xFEFF))) headerLine.remove(0, 1);
+    QStringList headers;
+    if (!parseCsvRow(headerLine, headers)) {
+        if (errorMessage) *errorMessage = QStringLiteral("El encabezado CSV de Oracle's Elixir no es válido.");
+        return false;
+    }
+
+    const auto columnIndex = [&headers](const QString& name) {
+        for (int i = 0; i < headers.size(); ++i) {
+            if (headers[i].trimmed().compare(name, Qt::CaseInsensitive) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    const int gameIdColumn = columnIndex(QStringLiteral("gameid"));
+    const int leagueColumn = columnIndex(QStringLiteral("league"));
+    const int patchColumn = columnIndex(QStringLiteral("patch"));
+    const int positionColumn = columnIndex(QStringLiteral("position"));
+    const int championColumn = columnIndex(QStringLiteral("champion"));
+    const int resultColumn = columnIndex(QStringLiteral("result"));
+    if (gameIdColumn < 0 || leagueColumn < 0 || patchColumn < 0
+        || positionColumn < 0 || championColumn < 0 || resultColumn < 0) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral(
+                "Faltan columnas de Oracle's Elixir: gameid, league, patch, "
+                "position, champion o result.");
+        }
+        return false;
+    }
+
+    struct ChampionTotals {
+        QString region;
+        QString patch;
+        QString champion;
+        int wins = 0;
+        int games = 0;
+    };
+    QHash<QString, ChampionTotals> leagueTotals;
+    QHash<QString, ChampionTotals> globalTotals;
+    const QRegularExpression patchPattern(
+        QStringLiteral("^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"));
+    int lineNumber = 1;
+    int participantRows = 0;
+    while (!input.atEnd()) {
+        const QString line = input.readLine();
+        ++lineNumber;
+        if (line.trimmed().isEmpty()) continue;
+
+        QStringList fields;
+        if (!parseCsvRow(line, fields) || fields.size() != headers.size()) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral(
+                    "Formato CSV inválido en %1, fila %2.")
+                                    .arg(QFileInfo(filePath).fileName())
+                                    .arg(lineNumber);
+            }
+            return false;
+        }
+
+        const QString position = fields[positionColumn].trimmed();
+        const QString champion = fields[championColumn].trimmed();
+        if (position.isEmpty()
+            || position.compare(QStringLiteral("team"), Qt::CaseInsensitive) == 0
+            || champion.isEmpty()) {
+            continue;
+        }
+
+        const QString gameId = fields[gameIdColumn].trimmed();
+        const QString league = fields[leagueColumn].trimmed().toUpper();
+        const QString patch = fields[patchColumn].trimmed();
+        const QString result = fields[resultColumn].trimmed();
+        if (gameId.isEmpty() || league.isEmpty()
+            || !patchPattern.match(patch).hasMatch()
+            || (result != QStringLiteral("0") && result != QStringLiteral("1"))) {
+            if (errorMessage) {
+                *errorMessage = QStringLiteral(
+                    "Datos incompletos o inválidos en la fila %1 del CSV de Oracle's Elixir.")
+                                    .arg(lineNumber);
+            }
+            return false;
+        }
+
+        const QString championKey = champion.toCaseFolded();
+        const QString leagueKey =
+            league + QChar(0x1f) + patch + QChar(0x1f) + championKey;
+        ChampionTotals& leagueTotal = leagueTotals[leagueKey];
+        if (leagueTotal.games == 0) {
+            leagueTotal.region = league;
+            leagueTotal.patch = patch;
+            leagueTotal.champion = champion;
+        }
+        ++leagueTotal.games;
+        if (result == QStringLiteral("1")) ++leagueTotal.wins;
+
+        const QString globalKey =
+            patch + QChar(0x1f) + championKey;
+        ChampionTotals& globalTotal = globalTotals[globalKey];
+        if (globalTotal.games == 0) {
+            globalTotal.region = QStringLiteral("GLOBAL");
+            globalTotal.patch = patch;
+            globalTotal.champion = champion;
+        }
+        ++globalTotal.games;
+        if (result == QStringLiteral("1")) ++globalTotal.wins;
+        ++participantRows;
+    }
+
+    if (participantRows == 0) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral(
+                "El CSV de Oracle's Elixir no contiene filas válidas de campeones en partidas profesionales.");
+        }
+        return false;
+    }
+
+    CsvTableData aggregated;
+    aggregated.headers = {
+        QStringLiteral("region"), QStringLiteral("patch"),
+        QStringLiteral("champion_name"), QStringLiteral("winrate"),
+        QStringLiteral("games")
+    };
+    const auto appendTotals = [&aggregated](const ChampionTotals& totals) {
+        const double winrate =
+            100.0 * static_cast<double>(totals.wins) / totals.games;
+        aggregated.rows.append({
+            totals.region,
+            totals.patch,
+            totals.champion,
+            QString::number(winrate, 'f', 4),
+            QString::number(totals.games)
+        });
+    };
+    for (const ChampionTotals& totals : globalTotals) appendTotals(totals);
+    for (const ChampionTotals& totals : leagueTotals) appendTotals(totals);
+
+    *stats = aggregated;
     return true;
 }
 

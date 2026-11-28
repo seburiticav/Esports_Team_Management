@@ -22,6 +22,26 @@ struct HigherPriority {
     }
 };
 
+struct ConstantHash {
+    std::size_t operator()(int) const { return 1; }
+};
+
+struct RangeStats {
+    int kills = 0;
+    int deaths = 0;
+    int assists = 0;
+};
+
+struct AddRangeStats {
+    RangeStats operator()(const RangeStats& left,
+                          const RangeStats& right) const
+    {
+        return {left.kills + right.kills,
+                left.deaths + right.deaths,
+                left.assists + right.assists};
+    }
+};
+
 void testDynamicArray()
 {
     DynamicArray<int> values;
@@ -75,6 +95,96 @@ void testCircularQueue()
     require(values.size() == 5 && values.at(0) == 3 && values.at(4) == 7,
             "circular queue did not retain the newest values");
 }
+
+void testHashTable()
+{
+    HashTable<int, int, ConstantHash> values(5);
+    for (int value = 0; value < 60; ++value) {
+        require(values.insert(value, value * 10),
+                "hash table should insert a new key");
+    }
+    require(values.size() == 60, "hash table size failed after rehashing");
+    for (int value = 0; value < 60; ++value) {
+        const int* stored = values.find(value);
+        require(stored && *stored == value * 10,
+                "hash table collision lookup failed");
+    }
+    require(!values.insert(10, 999) && *values.find(10) == 999,
+            "hash table should update an existing key");
+    require(values.erase(10) && !values.contains(10),
+            "hash table deletion failed");
+    require(values.insert(70, 700) && *values.find(70) == 700,
+            "hash table failed to reuse a deleted slot");
+    values.clear();
+    require(values.empty() && values.size() == 0,
+            "hash table clear failed");
+}
+
+void testHashSet()
+{
+    HashSet<int> champions;
+    require(champions.insert(266) && !champions.insert(266),
+            "hash set should contain unique values");
+    require(champions.contains(266) && champions.erase(266)
+                && !champions.contains(266),
+            "hash set lookup or deletion failed");
+}
+
+void testSparseMatrix()
+{
+    SparseMatrix<int> masteries;
+    masteries.set(1, 266, 12000);
+    masteries.set(2, 266, 0);
+    masteries.set(2, 103, 5000);
+    const int* points = masteries.get(1, 266);
+    require(points && *points == 12000 && !masteries.get(2, 266),
+            "sparse matrix lookup or zero removal failed");
+    const std::vector<int> accounts = masteries.rowsInColumn(266);
+    require(accounts.size() == 1 && accounts[0] == 1
+                && masteries.nonZeroCount() == 2,
+            "sparse matrix column lookup failed");
+}
+
+void testSegmentTree()
+{
+    const std::vector<RangeStats> matches = {
+        {4, 2, 7}, {1, 5, 3}, {8, 1, 4}, {2, 0, 9}
+    };
+    const SegmentTree<RangeStats, AddRangeStats> tree(
+        matches, RangeStats{}, AddRangeStats{});
+    const RangeStats middle = tree.query(1, 3);
+    require(middle.kills == 9 && middle.deaths == 6 && middle.assists == 7,
+            "segment tree range sum failed");
+    const RangeStats empty = tree.query(2, 2);
+    require(empty.kills == 0 && empty.deaths == 0 && empty.assists == 0,
+            "segment tree empty range should return the identity");
+    bool rejectedInvalidRange = false;
+    try {
+        tree.query(3, 5);
+    } catch (const std::out_of_range&) {
+        rejectedInvalidRange = true;
+    }
+    require(rejectedInvalidRange, "segment tree should reject invalid ranges");
+}
+
+void testTrie()
+{
+    Trie names;
+    names.insert("ahri", "Ahri");
+    names.insert("ashe", "Ashe");
+    names.insert("aatrox", "Aatrox");
+    names.insert("zed", "Zed");
+    const std::vector<std::string> suggestions = names.complete("a", 2);
+    require(suggestions.size() == 2
+                && suggestions[0] == "Aatrox"
+                && suggestions[1] == "Ahri",
+            "trie prefix suggestions or result limit failed");
+    require(names.containsPrefix("ash") && !names.containsPrefix("x"),
+            "trie prefix lookup failed");
+    names.clear();
+    require(names.size() == 0 && names.complete("a").empty(),
+            "trie clear failed");
+}
 }
 
 int main()
@@ -85,6 +195,11 @@ int main()
         testQueue();
         testPriorityQueue();
         testCircularQueue();
+        testHashTable();
+        testHashSet();
+        testSparseMatrix();
+        testSegmentTree();
+        testTrie();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
