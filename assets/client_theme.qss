@@ -447,3 +447,193 @@ QToolTip {
     border: 1px solid #c8aa6e;
     padding: 5px;
 }
+
+
+/* ===================================================================
+   Capa Hextech: apariencia inspirada en el cliente de League of Legends
+   =================================================================== */
+
+QMainWindow, QWidget#centralwidget {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #0a1428, stop:0.55 #091220, stop:1 #050b14);
+}
+
+QFrame#brandPanel {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #0f1e33, stop:0.5 #0a1626, stop:1 #0d2230);
+    border: 1px solid #785a28;
+    border-left: 4px solid #c8aa6e;
+    border-radius: 3px;
+}
+
+QLabel#brandTitle {
+    color: #f0e6d2;
+    font-family: "Georgia", "Times New Roman", serif;
+    font-size: 21pt;
+    font-weight: 700;
+    letter-spacing: 3px;
+    background: transparent;
+}
+
+QLabel#brandEyebrow {
+    color: #0ac8b9;
+    font-size: 8pt;
+    font-weight: 700;
+    letter-spacing: 4px;
+    background: transparent;
+}
+
+QLabel#brandSubtitle {
+    color: #a09b8c;
+    letter-spacing: 2px;
+    background: transparent;
+}
+
+QFrame#navigationPanel, QFrame#contentPanel {
+    background-color: #0a1428;
+    border: 1px solid #463714;
+    border-radius: 2px;
+}
+
+QFrame#sectionHeader {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #14233a, stop:1 #0a1428);
+    border-bottom: 2px solid #785a28;
+}
+
+QLabel#sectionTitle {
+    color: #f0e6d2;
+    font-family: "Georgia", "Times New Roman", serif;
+    letter-spacing: 2px;
+}
+
+QLabel#sectionEyebrow, QLabel#navigationEyebrow, QLabel#lolAccountsEyebrow {
+    color: #0ac8b9;
+}
+
+QLabel#navigationTitle {
+    color: #c8aa6e;
+    font-family: "Georgia", "Times New Roman", serif;
+}
+
+QListWidget#sectionNavigation::item:hover {
+    background-color: #0f2236;
+    color: #f0e6d2;
+    border-left: 3px solid #0ac8b9;
+}
+
+QListWidget#sectionNavigation::item:selected {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #2a2413, stop:1 #0a1428);
+    color: #f0e6d2;
+    border-left: 3px solid #c8aa6e;
+}
+
+QTabBar::tab {
+    background-color: #0a1428;
+    color: #a09b8c;
+    border: 1px solid #463714;
+    border-bottom: 2px solid transparent;
+    letter-spacing: 1px;
+}
+
+QTabBar::tab:hover {
+    background-color: #0f2236;
+    color: #f0e6d2;
+    border-bottom: 2px solid #0ac8b9;
+}
+
+QTabBar::tab:selected {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1e2328, stop:1 #14233a);
+    color: #f0e6d2;
+    border: 1px solid #c8aa6e;
+    border-bottom: 3px solid #c8aa6e;
+}
+
+QPushButton {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1e2328, stop:1 #0f1519);
+    color: #cdbe91;
+    border: 1px solid #5c4720;
+    border-radius: 2px;
+    letter-spacing: 1px;
+}
+
+QPushButton:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2a323a, stop:1 #141b21);
+    color: #f0e6d2;
+    border: 1px solid #c8aa6e;
+}
+
+QPushButton:pressed {
+    background-color: #0a0f12;
+    color: #a09b8c;
+    border: 1px solid #785a28;
+}
+
+QPushButton#downloadDataButton, QPushButton#addLolAccountButton {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #f0d99c, stop:0.5 #c8aa6e, stop:1 #8a6a2e);
+    color: #0a0f12;
+    border: 1px solid #f0e6d2;
+    font-weight: 800;
+    letter-spacing: 2px;
+}
+
+QPushButton#downloadDataButton:hover, QPushButton#addLolAccountButton:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #fff0c0, stop:0.5 #e0c27a, stop:1 #a07c36);
+    border: 1px solid #0ac8b9;
+}
+
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus,
+QSpinBox:focus, QDoubleSpinBox:focus {
+    border: 1px solid #0ac8b9;
+}
+
+QTableWidget, QTableView {
+    background-color: #070e1a;
+    alternate-background-color: #0b1626;
+    border: 1px solid #463714;
+    selection-background-color: #12394a;
+}
+
+QHeaderView::section {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1e2328, stop:1 #12181d);
+    color: #c8aa6e;
+    border-bottom: 2px solid #785a28;
+    letter-spacing: 1px;
+}
+
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+    background-color: #785a28;
+}
+
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {
+    background-color: #c8aa6e;
+}
+
+QStatusBar {
+    background-color: #050b14;
+    border-top: 1px solid #785a28;
+    color: #a09b8c;
+}
+
+QMenuBar {
+    background-color: #050b14;
+    border-bottom: 1px solid #785a28;
+}
+
+QMenuBar::item:selected, QMenu::item:selected {
+    background-color: #12394a;
+    color: #f0e6d2;
+}
+
+QToolTip {
+    background-color: #010a13;
+    color: #f0e6d2;
+    border: 1px solid #c8aa6e;
+}

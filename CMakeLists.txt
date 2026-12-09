@@ -19,6 +19,8 @@ set(PROJECT_SOURCES
         mainwindow.cpp
         mainwindow.h
         mainwindow.ui
+        nexusbanner.h
+        nexusbanner.cpp
         src/data_structures.h
         app_resources.qrc
 )
